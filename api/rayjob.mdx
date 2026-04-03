@@ -1,0 +1,337 @@
+---
+title: "RayJob API reference"
+description: "Complete API reference for the RayJob custom resource definition (CRD) in KubeRay."
+---
+
+`RayJob` submits a Ray job to a RayCluster and manages its lifecycle. KubeRay can provision a new cluster per job or reuse an existing one. Once the job finishes, KubeRay can optionally tear down the cluster and clean up related resources.
+
+**API group / version:** `ray.io/v1`
+
+## Complete example
+
+```yaml
+apiVersion: ray.io/v1
+kind: RayJob
+metadata:
+  name: my-rayjob
+  namespace: default
+spec:
+  entrypoint: "python my_script.py"
+  runtimeEnvYAML: |
+    pip:
+      - requests==2.26.0
+    env_vars:
+      MY_VAR: "hello"
+  submissionMode: K8sJobMode
+  shutdownAfterJobFinishes: true
+  ttlSecondsAfterFinished: 60
+  rayClusterSpec:
+    rayVersion: "2.46.0"
+    headGroupSpec:
+      rayStartParams:
+        dashboard-host: "0.0.0.0"
+      template:
+        spec:
+          containers:
+            - name: ray-head
+              image: rayproject/ray:2.46.0
+              resources:
+                requests:
+                  cpu: "1"
+                  memory: "2Gi"
+                limits:
+                  cpu: "1"
+                  memory: "2Gi"
+    workerGroupSpecs:
+      - groupName: workers
+        replicas: 2
+        minReplicas: 1
+        maxReplicas: 5
+        rayStartParams: {}
+        template:
+          spec:
+            containers:
+              - name: ray-worker
+                image: rayproject/ray:2.46.0
+                resources:
+                  requests:
+                    cpu: "1"
+                    memory: "2Gi"
+                  limits:
+                    cpu: "1"
+                    memory: "2Gi"
+```
+
+---
+
+## Spec fields
+
+<ParamField path="entrypoint" type="string">
+  The shell command to execute as the Ray job entry point (e.g. `"python my_script.py"`).
+</ParamField>
+
+<ParamField path="runtimeEnvYAML" type="string">
+  A multi-line YAML string defining the Ray runtime environment (pip packages, environment variables, working directory, etc.).
+
+  ```yaml
+  runtimeEnvYAML: |
+    pip:
+      - numpy==1.24.0
+    env_vars:
+      MY_ENV: "value"
+  ```
+</ParamField>
+
+<ParamField path="jobId" type="string">
+  Optional Ray job ID. If not set, a new ID is auto-generated.
+</ParamField>
+
+<ParamField path="submissionMode" type="string">
+  How KubeRay submits the Ray job to the cluster. Defaults to `K8sJobMode`.
+
+  | Value | Description |
+  |---|---|
+  | `K8sJobMode` | KubeRay creates a Kubernetes Job to run `ray job submit`. |
+  | `HTTPMode` | KubeRay sends an HTTP request to the RayCluster dashboard to create the job. |
+  | `InteractiveMode` | KubeRay does not submit the job. It waits for a user to submit a job manually and provide the job ID. |
+  | `SidecarMode` | KubeRay injects a sidecar container into the Ray head pod to submit the job. |
+</ParamField>
+
+<ParamField path="rayClusterSpec" type="RayClusterSpec">
+  Template for a new RayCluster to provision for this job. Mutually exclusive with `clusterSelector`. For full field documentation see the [RayCluster API reference](/api/raycluster).
+</ParamField>
+
+<ParamField path="clusterSelector" type="object">
+  Label selector to target an existing running RayCluster instead of creating a new one. Mutually exclusive with `rayClusterSpec`.
+
+  ```yaml
+  clusterSelector:
+    ray.io/cluster: my-existing-cluster
+  ```
+</ParamField>
+
+<ParamField path="submitterPodTemplate" type="PodTemplateSpec">
+  Pod template for the Kubernetes Job pod that runs `ray job submit` (used in `K8sJobMode`). Lets you customize the submitter container image, resources, environment variables, and so on.
+</ParamField>
+
+<ParamField path="submitterConfig" type="SubmitterConfig">
+  Additional configuration for the submitter Kubernetes Job.
+
+  <Expandable title="properties">
+    <ParamField path="submitterConfig.backoffLimit" type="integer">
+      Number of retries for the submitter Kubernetes Job before it is marked as failed.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField path="entrypointNumCpus" type="float">
+  Number of CPUs to reserve for the entrypoint command.
+</ParamField>
+
+<ParamField path="entrypointNumGpus" type="float">
+  Number of GPUs to reserve for the entrypoint command.
+</ParamField>
+
+<ParamField path="entrypointResources" type="string">
+  Custom resources and quantities to reserve for the entrypoint command, as a JSON string (e.g. `'{"accelerator_type_a": 1}'`).
+</ParamField>
+
+<ParamField path="shutdownAfterJobFinishes" type="boolean">
+  When `true`, KubeRay deletes the RayCluster after the job reaches a terminal state (succeeded or failed). Use together with `ttlSecondsAfterFinished` to add a delay.
+</ParamField>
+
+<ParamField path="ttlSecondsAfterFinished" type="integer">
+  Seconds to wait before deleting the RayCluster after the job finishes. Only effective when `shutdownAfterJobFinishes` is `true`. Defaults to `0` (delete immediately).
+</ParamField>
+
+<ParamField path="activeDeadlineSeconds" type="integer">
+  Maximum duration in seconds that a RayJob may remain active before KubeRay terminates it. Must be a positive integer.
+</ParamField>
+
+<ParamField path="preRunningDeadlineSeconds" type="integer">
+  Deadline in seconds for a RayJob to reach the `Running` deployment status from its start time. If the job does not transition to `Running` within this window, it is marked as `Failed`. Useful for cleaning up jobs stuck in `Initializing` or `Waiting` states. Must be ≥ 1.
+</ParamField>
+
+<ParamField path="backoffLimit" type="integer">
+  Number of retries before marking the job as failed. Each retry creates a new RayCluster. Defaults to `0`.
+</ParamField>
+
+<ParamField path="suspend" type="boolean">
+  When `true`, the RayJob controller does not create a RayCluster, and waits until this field is set to `false`. If a cluster was already created, it is deleted. Setting it back to `false` creates a new cluster.
+</ParamField>
+
+<ParamField path="managedBy" type="string">
+  Optional controller identifier. Must be one of:
+  - `ray.io/kuberay-operator` (default)
+  - `kueue.x-k8s.io/multikueue`
+
+  This field is immutable after creation.
+</ParamField>
+
+<ParamField path="metadata" type="object">
+  Arbitrary key-value metadata to store alongside the job. This is not Kubernetes object metadata; it is a map stored in the spec.
+</ParamField>
+
+<ParamField path="deletionStrategy" type="DeletionStrategy">
+  Automates cleanup after the job finishes. Two mutually exclusive styles:
+  - **Legacy** (deprecated): specify both `onSuccess` and `onFailure`.
+  - **Rules**: specify `deletionRules` (non-empty list).
+
+  <Note>
+    The `RayJobDeletionPolicy` feature gate must be enabled to use this field. The legacy `onSuccess`/`onFailure` fields are deprecated and will be removed in release 1.6.0. Migrate to `deletionRules`.
+  </Note>
+
+  <Expandable title="properties">
+    <ParamField path="deletionStrategy.deletionRules" type="DeletionRule[]">
+      List of deletion rules. Rules are processed by their trigger conditions. If multiple rules are overdue, the most impactful rule (e.g. `DeleteSelf`) executes first. Requires at least 1 item.
+
+      Each rule has:
+      - `policy` — the action to take (see [DeletionPolicyType](#deletionpolicytype))
+      - `condition` — the trigger condition (see [DeletionCondition](#deletioncondition))
+    </ParamField>
+
+    <ParamField path="deletionStrategy.onSuccess" type="DeletionPolicy">
+      **Deprecated.** Deletion policy when the job succeeds. Use `deletionRules` instead.
+    </ParamField>
+
+    <ParamField path="deletionStrategy.onFailure" type="DeletionPolicy">
+      **Deprecated.** Deletion policy when the job fails. Use `deletionRules` instead.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+---
+
+## DeletionPolicyType
+
+The action to take when a deletion rule or legacy policy is triggered.
+
+| Value | Description |
+|---|---|
+| `DeleteCluster` | Delete the entire RayCluster custom resource. |
+| `DeleteWorkers` | Delete only the worker pods, leaving the head pod running. |
+| `DeleteSelf` | Delete the RayJob custom resource and all associated resources. |
+| `DeleteNone` | Take no action; leave all resources running. |
+
+---
+
+## DeletionCondition
+
+The trigger condition for a `DeletionRule`. Exactly one of `jobStatus` or `jobDeploymentStatus` must be set.
+
+<ParamField path="condition.jobStatus" type="string">
+  The terminal Ray job execution status that triggers this rule. Supported values: `SUCCEEDED`, `FAILED`.
+</ParamField>
+
+<ParamField path="condition.jobDeploymentStatus" type="string">
+  The terminal RayJob deployment lifecycle status that triggers this rule. Supported value: `Failed`. Useful for cleaning up when the job fails to be submitted at all.
+</ParamField>
+
+<ParamField path="condition.ttlSeconds" type="integer">
+  Seconds to wait after the condition is met before triggering the deletion action. Must be ≥ 0. Defaults to `0`.
+</ParamField>
+
+---
+
+## JobStatus enum
+
+The Ray job execution status (`status.jobStatus`) reflects the state reported by the Ray Dashboard.
+
+| Value | Description |
+|---|---|
+| `""` (empty) | Job has not been submitted yet. |
+| `PENDING` | Job is waiting to be scheduled. |
+| `RUNNING` | Job is currently executing. |
+| `STOPPED` | Job was stopped. Terminal state. |
+| `SUCCEEDED` | Job completed successfully. Terminal state. |
+| `FAILED` | Job failed. Terminal state. |
+
+---
+
+## JobDeploymentStatus enum
+
+The infrastructure-level deployment status (`status.jobDeploymentStatus`) tracks the RayJob lifecycle managed by KubeRay.
+
+| Value | Description |
+|---|---|
+| `""` (empty) | Initial state, no action taken. |
+| `Initializing` | KubeRay is creating the RayCluster. |
+| `Waiting` | Waiting for the cluster or job to become ready. |
+| `Running` | The cluster is up and the job is active. |
+| `Retrying` | A retry attempt is in progress (see `backoffLimit`). |
+| `Suspending` | The RayJob is being suspended. |
+| `Suspended` | The RayJob is fully suspended. |
+| `Complete` | The job finished successfully. Terminal state. |
+| `Failed` | The job failed definitively. Terminal state. |
+| `ValidationFailed` | The RayJob spec failed validation. Terminal state. |
+
+---
+
+## Status fields
+
+<ResponseField name="status.jobStatus" type="string">
+  Current Ray job execution status. See [JobStatus enum](#jobstatus-enum).
+</ResponseField>
+
+<ResponseField name="status.jobDeploymentStatus" type="string">
+  Current deployment lifecycle status. See [JobDeploymentStatus enum](#jobdeploymentstatus-enum).
+</ResponseField>
+
+<ResponseField name="status.jobId" type="string">
+  The Ray job ID used to identify the job on the cluster.
+</ResponseField>
+
+<ResponseField name="status.rayClusterName" type="string">
+  Name of the RayCluster created or selected for this job.
+</ResponseField>
+
+<ResponseField name="status.dashboardURL" type="string">
+  URL of the Ray Dashboard for the associated cluster.
+</ResponseField>
+
+<ResponseField name="status.reason" type="string">
+  The reason the job transitioned to a failed state. Possible values:
+  - `SubmissionFailed`
+  - `DeadlineExceeded`
+  - `PreRunningDeadlineExceeded`
+  - `AppFailed`
+  - `JobDeploymentStatusTransitionGracePeriodExceeded`
+  - `ValidationFailed`
+</ResponseField>
+
+<ResponseField name="status.message" type="string">
+  Human-readable message providing additional context about the current status.
+</ResponseField>
+
+<ResponseField name="status.startTime" type="string">
+  Time when `jobDeploymentStatus` first transitioned from `""` to `Initializing` (RFC 3339).
+</ResponseField>
+
+<ResponseField name="status.endTime" type="string">
+  Time when `jobDeploymentStatus` transitioned to `Complete` (RFC 3339). Set when the Ray job reaches a terminal state or the submitter job fails.
+</ResponseField>
+
+<ResponseField name="status.succeeded" type="integer">
+  Number of times this job has succeeded.
+</ResponseField>
+
+<ResponseField name="status.failed" type="integer">
+  Number of times this job has failed.
+</ResponseField>
+
+<ResponseField name="status.rayJobInfo" type="object">
+  Subset of Ray job information retrieved from the Ray Dashboard.
+
+  <Expandable title="properties">
+    <ResponseField name="rayJobInfo.startTime" type="string">Start time of the Ray job execution.</ResponseField>
+    <ResponseField name="rayJobInfo.endTime" type="string">End time of the Ray job execution.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="status.rayClusterStatus" type="RayClusterStatus">
+  Embedded status of the RayCluster running the job. Same structure as `RayCluster.status`. See [RayCluster status fields](/api/raycluster#status-fields).
+</ResponseField>
+
+<ResponseField name="status.observedGeneration" type="integer">
+  Most recent resource generation observed by the controller.
+</ResponseField>

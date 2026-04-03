@@ -1,0 +1,237 @@
+---
+title: "Batch Scheduling"
+description: "Enable gang scheduling and queue-based resource management for Ray clusters using Volcano, Apache YuniKorn, Kueue, or scheduler-plugins."
+---
+
+By default, Ray pods are scheduled by the standard Kubernetes scheduler. For AI/ML workloads that require all-or-nothing resource allocation (gang scheduling), or that compete for cluster capacity alongside other jobs, KubeRay integrates with dedicated batch schedulers.
+
+## Supported schedulers
+
+| Scheduler | Gang scheduling | Queue management | PodGroup API |
+|-----------|:--------------:|:----------------:|:------------:|
+| **Volcano** | Yes | Yes | Volcano PodGroup |
+| **Apache YuniKorn** | Yes | Yes | YuniKorn Queue |
+| **scheduler-plugins** | Yes | No | SIG PodGroup |
+| **Kueue** | Via LocalQueue | Yes | Kueue LocalQueue |
+| **Kai Scheduler** | Yes | Yes | Volcano PodGroup |
+
+## Configuring the batch scheduler
+
+The `batchScheduler` section in the KubeRay operator Helm chart selects the active scheduler integration. Only one scheduler can be active at a time.
+
+```yaml
+# helm-chart/kuberay-operator/values.yaml (relevant section)
+
+# Enable customized Kubernetes scheduler integration. If enabled, Ray workloads
+# will be scheduled by the customized scheduler.
+#
+#  * "enabled" is the legacy option and will be deprecated soon.
+#  * "name" is the standard option, expecting a scheduler name. Supported values:
+#    "default", "volcano", "yunikorn", "kai-scheduler", and "scheduler-plugins".
+#
+# Note: "enabled" and "name" should not be set at the same time.
+
+batchScheduler:
+  # Deprecated. When set to true, enables Volcano scheduler integration.
+  enabled: false
+  # Set the customized scheduler name. Do not set batchScheduler.enabled=true
+  # at the same time, as it will override this option.
+  name: ""
+```
+
+<Warning>
+Do not set both `batchScheduler.enabled` and `batchScheduler.name` simultaneously. If both are set, the operator returns an error at startup.
+</Warning>
+
+## Scheduler configuration
+
+<Tabs>
+  <Tab title="Volcano">
+    [Volcano](https://volcano.sh/) is a batch scheduling system for Kubernetes. It implements gang scheduling via `PodGroup` resources: all pods in a group must be schedulable simultaneously before any are bound to nodes.
+
+    **What Volcano provides for Ray:**
+    - Gang scheduling: the Ray head and all workers are scheduled atomically
+    - Queue-based fairness across multiple Ray clusters
+    - Preemption and priority classes
+
+    **Installation:**
+
+    ```bash
+    kubectl apply -f https://raw.githubusercontent.com/volcano-sh/volcano/master/installer/volcano-development.yaml
+    ```
+
+    **Enable in KubeRay:**
+
+    ```yaml
+    batchScheduler:
+      name: volcano
+    ```
+
+    Apply with Helm:
+
+    ```bash
+    helm upgrade kuberay-operator kuberay/kuberay-operator \
+      --set batchScheduler.name=volcano
+    ```
+
+    KubeRay automatically creates a `PodGroup` for each `RayCluster` and annotates all Ray pods so Volcano schedules them as a unit.
+
+    <Note>
+    The legacy `batchScheduler.enabled: true` option also enables Volcano for backward compatibility, but it is deprecated. Prefer `batchScheduler.name: volcano`.
+    </Note>
+  </Tab>
+
+  <Tab title="Apache YuniKorn">
+    [Apache YuniKorn](https://yunikorn.apache.org/) is a resource scheduling system that provides hierarchical queues, gang scheduling, and multi-tenant fairness.
+
+    **What YuniKorn provides for Ray:**
+    - Gang scheduling via `taskGroups` annotation on pods
+    - Hierarchical queue management for multi-team environments
+    - Preemption based on queue weights
+
+    **Installation:**
+
+    ```bash
+    helm repo add yunikorn https://apache.github.io/yunikorn-release
+    helm repo update
+    helm install yunikorn yunikorn/yunikorn --namespace yunikorn --create-namespace
+    ```
+
+    **Enable in KubeRay:**
+
+    ```yaml
+    batchScheduler:
+      name: yunikorn
+    ```
+
+    Apply with Helm:
+
+    ```bash
+    helm upgrade kuberay-operator kuberay/kuberay-operator \
+      --set batchScheduler.name=yunikorn
+    ```
+
+    KubeRay adds the YuniKorn `taskGroups` and `schedulingPolicy` annotations to Ray pod templates automatically.
+  </Tab>
+
+  <Tab title="scheduler-plugins (PodGroup)">
+    The Kubernetes [scheduler-plugins](https://github.com/kubernetes-sigs/scheduler-plugins) project provides a Coscheduling plugin that implements the upstream `PodGroup` API (from `scheduling.sigs.k8s.io`).
+
+    **What scheduler-plugins provides for Ray:**
+    - Gang scheduling via the standard SIG `PodGroup` CRD
+    - Runs as a second scheduler alongside the default scheduler
+
+    **Installation:**
+
+    ```bash
+    helm repo add scheduler-plugins https://scheduler-plugins.sigs.k8s.io
+    helm install scheduler-plugins scheduler-plugins/scheduler-plugins \
+      --namespace scheduler-plugins --create-namespace
+    ```
+
+    **Enable in KubeRay:**
+
+    ```yaml
+    batchScheduler:
+      name: scheduler-plugins
+    ```
+
+    Apply with Helm:
+
+    ```bash
+    helm upgrade kuberay-operator kuberay/kuberay-operator \
+      --set batchScheduler.name=scheduler-plugins
+    ```
+  </Tab>
+
+  <Tab title="Kueue">
+    [Kueue](https://kueue.sigs.k8s.io/) is a Kubernetes-native job queue that manages when workloads are admitted to the cluster. KubeRay integrates with Kueue through the `managedBy` field on `RayJob` resources rather than through the `batchScheduler` Helm option.
+
+    **What Kueue provides for Ray:**
+    - Queue-based admission control: jobs wait in a `LocalQueue` until resources are available
+    - Resource quotas via `ClusterQueue` and `ResourceFlavor`
+    - Multi-cluster job distribution via MultiKueue
+
+    **Installation:**
+
+    ```bash
+    kubectl apply --server-side -f \
+      https://github.com/kubernetes-sigs/kueue/releases/latest/download/manifests.yaml
+    ```
+
+    **Enable KubeRay integration:**
+
+    Set `managedBy` on your `RayJob` manifest to hand admission control to Kueue:
+
+    ```yaml
+    apiVersion: ray.io/v1
+    kind: RayJob
+    metadata:
+      name: my-rayjob
+    spec:
+      managedBy: kueue.x-k8s.io/multikueue
+      # ...rest of RayJob spec
+    ```
+
+    Create a `LocalQueue` in the same namespace as your `RayJob`:
+
+    ```yaml
+    apiVersion: kueue.x-k8s.io/v1beta1
+    kind: LocalQueue
+    metadata:
+      name: default-queue
+      namespace: default
+    spec:
+      clusterQueueName: cluster-queue
+    ```
+
+    <Note>
+    When using Kueue, do not set `batchScheduler.name` in the operator Helm values. Kueue operates at the `RayJob` admission layer, not the pod scheduling layer.
+    </Note>
+  </Tab>
+
+  <Tab title="Kai Scheduler">
+    [Kai Scheduler](https://github.com/NVIDIA/KAI-Scheduler) is a Kubernetes batch scheduler developed by NVIDIA for AI/ML workloads, with support for Volcano's `PodGroup` API.
+
+    **Enable in KubeRay:**
+
+    ```yaml
+    batchScheduler:
+      name: kai-scheduler
+    ```
+
+    Apply with Helm:
+
+    ```bash
+    helm upgrade kuberay-operator kuberay/kuberay-operator \
+      --set batchScheduler.name=kai-scheduler
+    ```
+  </Tab>
+</Tabs>
+
+## How gang scheduling works with KubeRay
+
+When a batch scheduler is enabled, KubeRay automatically creates a `PodGroup` (or equivalent resource) for each `RayCluster` before any pods are created. The scheduler holds all Ray pods in a pending state until the entire group can be placed. This prevents partial placement, which would block Ray from initializing.
+
+```
+RayCluster created
+        │
+        ▼
+KubeRay creates PodGroup (minMember = head + all workers)
+        │
+        ▼
+Scheduler waits until all pods can be placed simultaneously
+        │
+        ▼
+All pods bound to nodes at once → Ray cluster initializes
+```
+
+Without gang scheduling, individual pods may be scheduled one by one. If resources are partially available, some pods are running while others remain pending, and Ray cannot start until all nodes are ready. Gang scheduling eliminates this waiting period.
+
+## External documentation
+
+- [Volcano documentation](https://volcano.sh/en/docs/)
+- [Apache YuniKorn documentation](https://yunikorn.apache.org/docs/)
+- [Kueue documentation](https://kueue.sigs.k8s.io/docs/)
+- [scheduler-plugins repository](https://github.com/kubernetes-sigs/scheduler-plugins)
+- [KubeRay batch scheduling guide](https://docs.ray.io/en/latest/cluster/kubernetes/k8s-ecosystem/batch-scheduling.html)

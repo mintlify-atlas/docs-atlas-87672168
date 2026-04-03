@@ -1,0 +1,602 @@
+---
+title: "Command Reference"
+description: "Full flag and usage reference for all kubectl ray plugin commands: create, delete, get, job, log, scale, session, and version."
+---
+
+All commands are invoked as `kubectl ray <command>`. Use `--help` on any command or subcommand for inline documentation.
+
+```bash
+kubectl ray --help
+kubectl ray get --help
+kubectl ray create cluster --help
+```
+
+<AccordionGroup>
+
+  <Accordion title="get — Display Ray resources">
+    Prints a table of information about Ray resources. Aliases: `list`.
+
+    ```
+    kubectl ray get (cluster|workergroup|node|token) [OPTIONS]
+    ```
+
+    ### get cluster
+
+    Lists `RayCluster` resources with status, resource totals, and age.
+
+    **Syntax:**
+    ```bash
+    kubectl ray get cluster [NAME] [FLAGS]
+    ```
+
+    **Flags:**
+
+    | Flag | Short | Default | Description |
+    |------|-------|---------|-------------|
+    | `--all-namespaces` | `-A` | `false` | List clusters across all namespaces |
+    | `--namespace` | `-n` | `default` | Target namespace |
+
+    **Output columns:** Name, Namespace, Desired Workers, Available Workers, CPUs, GPUs, TPUs, Memory, Condition, Status, Age
+
+    **Examples:**
+    ```bash
+    # List clusters in the default namespace
+    kubectl ray get cluster
+
+    # List clusters across all namespaces
+    kubectl ray get cluster --all-namespaces
+
+    # Get a specific cluster
+    kubectl ray get cluster my-raycluster
+
+    # List clusters in a specific namespace
+    kubectl ray get cluster --namespace ray-system
+    ```
+
+    ---
+
+    ### get workergroup
+
+    Lists worker groups within Ray clusters with replica counts and resource totals.
+
+    **Syntax:**
+    ```bash
+    kubectl ray get workergroup [GROUP] [FLAGS]
+    ```
+
+    **Flags:**
+
+    | Flag | Short | Default | Description |
+    |------|-------|---------|-------------|
+    | `--ray-cluster`, `-c` | `-c` | `""` | Filter by Ray cluster name |
+    | `--all-namespaces` | `-A` | `false` | List worker groups across all namespaces |
+    | `--namespace` | `-n` | `default` | Target namespace |
+
+    **Output columns:** Name, Min, Max, Replicas (ready/desired), CPUs, GPUs, TPUs, Memory, Cluster
+
+    **Examples:**
+    ```bash
+    # List all worker groups in the default namespace
+    kubectl ray get workergroup
+
+    # List worker groups across all namespaces
+    kubectl ray get workergroup --all-namespaces
+
+    # List worker groups for a specific cluster
+    kubectl ray get workergroup --ray-cluster my-raycluster
+
+    # Get a specific worker group in a specific cluster
+    kubectl ray get workergroup my-group --namespace my-namespace --ray-cluster my-raycluster
+    ```
+
+    ---
+
+    ### get node
+
+    Lists Ray node pods with per-node resource usage. Aliases: `nodes`.
+
+    **Syntax:**
+    ```bash
+    kubectl ray get node [NODE] [FLAGS]
+    ```
+
+    **Flags:**
+
+    | Flag | Short | Default | Description |
+    |------|-------|---------|-------------|
+    | `--ray-cluster`, `-c` | `-c` | `""` | Filter by Ray cluster name |
+    | `--all-namespaces` | `-A` | `false` | List nodes across all namespaces |
+    | `--namespace` | `-n` | `default` | Target namespace |
+
+    **Output columns:** Name, CPUs, GPUs, TPUs, Memory, Cluster, Type (head/worker), Worker Group, Age
+
+    **Examples:**
+    ```bash
+    # Get all nodes in the default namespace
+    kubectl ray get node
+
+    # Get nodes in all namespaces
+    kubectl ray get node --all-namespaces
+
+    # Get nodes for a specific cluster
+    kubectl ray get node --ray-cluster my-raycluster --namespace my-namespace
+
+    # Get a specific node
+    kubectl ray get node my-node --namespace my-namespace --ray-cluster my-raycluster
+    ```
+
+    ---
+
+    ### get token
+
+    Retrieves the authentication token from a Ray cluster configured with token-based auth.
+
+    **Syntax:**
+    ```bash
+    kubectl ray get token CLUSTER_NAME [FLAGS]
+    ```
+
+    **Flags:**
+
+    | Flag | Short | Default | Description |
+    |------|-------|---------|-------------|
+    | `--namespace` | `-n` | `default` | Namespace of the Ray cluster |
+
+    **Examples:**
+    ```bash
+    kubectl ray get token my-raycluster
+    kubectl ray get token my-raycluster --namespace ray-system
+    ```
+
+    <Note>
+    The cluster must be configured with `spec.authOptions.mode: Token`. If the cluster is not using token authentication, the command returns an error.
+    </Note>
+  </Accordion>
+
+  <Accordion title="create — Create Ray resources">
+    Creates Ray clusters or adds worker groups to existing clusters.
+
+    ```
+    kubectl ray create (cluster|workergroup) [OPTIONS]
+    ```
+
+    ### create cluster
+
+    Creates a new `RayCluster` resource, optionally waiting for it to become ready.
+
+    **Syntax:**
+    ```bash
+    kubectl ray create cluster CLUSTERNAME [FLAGS]
+    ```
+
+    **Flags:**
+
+    | Flag | Default | Description |
+    |------|---------|-------------|
+    | `--ray-version` | Current Ray version | Ray version to use |
+    | `--image` | `rayproject/ray:<version>` | Container image for all Ray pods |
+    | `--head-cpu` | (default) | Number of CPUs for the Ray head |
+    | `--head-memory` | (default) | Memory for the Ray head (e.g. `5Gi`) |
+    | `--head-gpu` | `0` | Number of GPUs for the Ray head |
+    | `--head-ephemeral-storage` | (default) | Ephemeral storage for the Ray head |
+    | `--head-ray-start-params` | `{}` | Arguments passed to `ray start` on the head (e.g. `dashboard-host=0.0.0.0`) |
+    | `--head-node-selectors` | `{}` | Node selectors for head pods |
+    | `--worker-replicas` | (default) | Number of worker replicas in the default group |
+    | `--worker-cpu` | (default) | CPUs per worker replica |
+    | `--worker-memory` | (default) | Memory per worker replica |
+    | `--worker-gpu` | `0` | GPUs per worker replica |
+    | `--worker-tpu` | `0` | TPUs per worker replica |
+    | `--worker-ephemeral-storage` | (default) | Ephemeral storage per worker replica |
+    | `--worker-ray-start-params` | `{}` | Arguments passed to `ray start` on workers |
+    | `--worker-node-selectors` | `{}` | Node selectors for worker pods |
+    | `--num-of-hosts` | `1` | Number of hosts per worker replica (for multi-host groups) |
+    | `--autoscaler` | `""` | Autoscaler version to enable (`v1` or `v2`) |
+    | `--labels` | `{}` | Kubernetes labels to apply (e.g. `app=ray,env=dev`) |
+    | `--annotations` | `{}` | Kubernetes annotations to apply |
+    | `--file`, `-f` | `""` | Path to a YAML file containing Ray cluster configuration |
+    | `--dry-run` | `false` | Print the generated YAML instead of creating the cluster |
+    | `--wait` | `false` | Wait for the cluster to be provisioned before returning |
+    | `--timeout` | `5m` | Timeout for `--wait` |
+    | `--namespace` | `-n` | `default` | Target namespace |
+
+    <Note>
+    When `--file` is provided, resource flags (`--head-cpu`, `--worker-replicas`, etc.) are not allowed. Only `--file`, `--namespace`, `--context`, `--dry-run`, `--wait`, and `--timeout` may be combined with `--file`.
+    </Note>
+
+    **Examples:**
+    ```bash
+    # Create a cluster with default values
+    kubectl ray create cluster sample-cluster
+
+    # Create a cluster with explicit resources
+    kubectl ray create cluster sample-cluster \
+      --head-cpu 1 --head-memory 5Gi --head-ephemeral-storage 10Gi \
+      --worker-replicas 3 --worker-cpu 1 --worker-memory 5Gi --worker-ephemeral-storage 10Gi
+
+    # Create a cluster with labels and annotations
+    kubectl ray create cluster sample-cluster \
+      --labels app=ray,env=dev \
+      --annotations ttl-hours=24,owner=team-ml
+
+    # Create a cluster with TPU workers
+    kubectl ray create cluster sample-cluster \
+      --worker-tpu 1 \
+      --worker-node-selectors cloud.google.com/gke-tpu-accelerator=tpu-v5-lite-podslice,cloud.google.com/gke-tpu-topology=1x1
+
+    # Create from a YAML config file (dry run)
+    kubectl ray create cluster sample-cluster --file ray-cluster-config.yaml --dry-run
+
+    # Create and wait for the cluster to be ready
+    kubectl ray create cluster sample-cluster --wait --timeout 10m
+    ```
+
+    ---
+
+    ### create workergroup
+
+    Adds a new worker group to an existing `RayCluster`.
+
+    **Syntax:**
+    ```bash
+    kubectl ray create workergroup GROUPNAME --ray-cluster CLUSTERNAME [FLAGS]
+    ```
+
+    **Flags:**
+
+    | Flag | Short | Default | Description |
+    |------|-------|---------|-------------|
+    | `--ray-cluster`, `-c` | `-c` | **(required)** | Ray cluster to add the worker group to |
+    | `--ray-version` | | Current Ray version | Ray version to use |
+    | `--image` | | `rayproject/ray:<version>` | Container image |
+    | `--worker-replicas` | | `1` | Desired replicas |
+    | `--worker-min-replicas` | | `1` | Minimum replicas |
+    | `--worker-max-replicas` | | `10` | Maximum replicas |
+    | `--num-of-hosts` | | `1` | Hosts per replica |
+    | `--worker-cpu` | | `2` | CPUs per replica |
+    | `--worker-memory` | | `4Gi` | Memory per replica |
+    | `--worker-gpu` | | `0` | GPUs per replica |
+    | `--worker-tpu` | | `0` | TPUs per replica |
+    | `--worker-ray-start-params` | | `{}` | `ray start` arguments for workers |
+    | `--worker-node-selectors` | | `{}` | Node selectors for worker pods |
+    | `--namespace` | `-n` | `default` | Target namespace |
+
+    **Examples:**
+    ```bash
+    # Add a worker group with default settings
+    kubectl ray create workergroup gpu-workers --ray-cluster sample-cluster
+
+    # Add a worker group with custom resources
+    kubectl ray create workergroup gpu-workers \
+      --ray-cluster sample-cluster \
+      --worker-cpu 4 --worker-memory 16Gi --worker-gpu 1 \
+      --worker-replicas 2
+
+    # Add a TPU worker group
+    kubectl ray create workergroup tpu-workers \
+      --ray-cluster sample-cluster \
+      --worker-tpu 1 \
+      --worker-node-selectors cloud.google.com/gke-tpu-accelerator=tpu-v5-lite-podslice,cloud.google.com/gke-tpu-topology=1x1
+    ```
+  </Accordion>
+
+  <Accordion title="delete — Delete Ray resources">
+    Deletes one or more Ray custom resources. Supports `RayCluster`, `RayJob`, and `RayService`.
+
+    **Syntax:**
+    ```bash
+    kubectl ray delete (RAYCLUSTER | TYPE/NAME) [FLAGS]
+    ```
+
+    **Flags:**
+
+    | Flag | Short | Default | Description |
+    |------|-------|---------|-------------|
+    | `--yes` | `-y` | `false` | Skip confirmation prompt and run non-interactively |
+    | `--namespace` | `-n` | `default` | Target namespace |
+
+    The command prompts for confirmation before deleting unless `--yes` is passed. Resource type is inferred as `RayCluster` when no prefix is provided.
+
+    **Supported type prefixes:** `raycluster/`, `rayjob/`, `rayservice/`
+
+    **Examples:**
+    ```bash
+    # Delete a Ray cluster (type inferred as raycluster)
+    kubectl ray delete sample-raycluster
+
+    # Delete a Ray cluster with explicit type prefix
+    kubectl ray delete raycluster/sample-raycluster
+
+    # Delete a RayJob
+    kubectl ray delete rayjob/sample-rayjob
+
+    # Delete a RayService
+    kubectl ray delete rayservice/sample-rayservice
+
+    # Delete without confirmation prompt
+    kubectl ray delete raycluster/sample-raycluster --yes
+    ```
+  </Accordion>
+
+  <Accordion title="job — Submit Ray jobs">
+    Submits a Ray job to a Ray cluster using the Ray Job API.
+
+    ```
+    kubectl ray job submit [OPTIONS] -- ENTRYPOINT
+    ```
+
+    ### job submit
+
+    Creates a `RayJob` CR, waits for the cluster to be ready, port-forwards to the Ray Dashboard, and submits the job via `ray job submit`. Streams job logs until completion.
+
+    **Syntax:**
+    ```bash
+    kubectl ray job submit [FLAGS] -- ENTRYPOINT_COMMAND
+    ```
+
+    **Flags:**
+
+    | Flag | Short | Default | Description |
+    |------|-------|---------|-------------|
+    | `--filename`, `-f` | `-f` | `""` | Path to a `RayJob` YAML file. The `spec.submissionMode` must be `InteractiveMode`. |
+    | `--name` | | `""` | Ray job name (required when `--filename` is not set) |
+    | `--working-dir` | | `""` | Directory containing files the job will run in (required) |
+    | `--runtime-env` | | `""` | Path to a runtime env YAML file |
+    | `--runtime-env-json` | | `""` | JSON-serialized runtime env dictionary (takes precedence over the CR) |
+    | `--address` | | `""` | Ray Dashboard URL (e.g. `https://ray.example.com`). If set, skips port-forwarding. |
+    | `--submission-id` | | *(generated)* | ID to use for the Ray job submission |
+    | `--headers` | | `""` | JSON-formatted HTTP headers to pass through to the Ray cluster |
+    | `--verify` | | `""` | TLS certificate verification: `true`, `false`, or path to a CA bundle |
+    | `--entrypoint-resources` | | `""` | JSON-serialized custom resource requirements for the entrypoint |
+    | `--entrypoint-num-cpus` | | `0` | CPUs reserved for the entrypoint command |
+    | `--entrypoint-num-gpus` | | `0` | GPUs reserved for the entrypoint command |
+    | `--entrypoint-memory` | | `0` | Memory (bytes) reserved for the entrypoint command |
+    | `--metadata-json` | | `""` | JSON-serialized metadata to attach to the job |
+    | `--log-style` | | `""` | Log style: `auto`, `record`, or `pretty` |
+    | `--log-color` | | `""` | Log color: `auto`, `false`, or `true` |
+    | `--no-wait` | | `false` | Submit the job and return without streaming logs |
+    | `--dry-run` | | `false` | Print the generated `RayJob` YAML without submitting (only when `--filename` is not set) |
+    | `--verbose`, `-v` | `-v` | `false` | Pass `--verbose` to the underlying `ray job submit` command |
+    | `--ray-version` | | Current version | Ray version for the generated cluster (when `--filename` is not set) |
+    | `--image` | | `rayproject/ray:<version>` | Container image for the generated cluster |
+    | `--head-cpu` | | `2` | CPUs for the generated head node |
+    | `--head-memory` | | `4Gi` | Memory for the generated head node |
+    | `--head-gpu` | | `0` | GPUs for the generated head node |
+    | `--worker-replicas` | | `1` | Worker replicas for the generated cluster |
+    | `--worker-cpu` | | `2` | CPUs per worker for the generated cluster |
+    | `--worker-memory` | | `4Gi` | Memory per worker for the generated cluster |
+    | `--worker-gpu` | | `0` | GPUs per worker for the generated cluster |
+    | `--head-node-selectors` | | `{}` | Node selectors for the generated head pod |
+    | `--worker-node-selectors` | | `{}` | Node selectors for the generated worker pods |
+    | `--ttl-seconds-after-finished` | | `0` | TTL before the `RayJob` is deleted after completion |
+    | `--namespace` | `-n` | `default` | Target namespace |
+
+    **Examples:**
+    ```bash
+    # Submit a job using a RayJob YAML file
+    kubectl ray job submit -f rayjob.yaml \
+      --working-dir /path/to/working-dir/ \
+      -- python my_script.py
+
+    # Submit with a runtime env file
+    kubectl ray job submit -f rayjob.yaml \
+      --working-dir /path/to/working-dir/ \
+      --runtime-env runtime-env.yaml \
+      -- python my_script.py
+
+    # Submit without a YAML file (generates a default RayJob)
+    kubectl ray job submit \
+      --name my-rayjob \
+      --working-dir /path/to/working-dir/ \
+      --runtime-env runtime-env.yaml \
+      -- python my_script.py
+
+    # Submit with custom cluster resources
+    kubectl ray job submit \
+      --name my-rayjob \
+      --head-cpu 2 --head-memory 8Gi \
+      --worker-replicas 4 --worker-cpu 4 --worker-memory 16Gi \
+      --working-dir /path/to/working-dir/ \
+      -- python train.py
+
+    # Dry run: print the generated RayJob YAML
+    kubectl ray job submit --dry-run \
+      --name my-rayjob \
+      --working-dir /path/to/working-dir/ \
+      -- python my_script.py
+
+    # Submit using an existing Ray Dashboard address (no port-forwarding)
+    kubectl ray job submit \
+      --name my-rayjob \
+      --address https://ray.example.com \
+      --working-dir /path/to/working-dir/ \
+      -- python my_script.py
+
+    # Submit and return immediately without waiting for completion
+    kubectl ray job submit -f rayjob.yaml \
+      --working-dir /path/to/working-dir/ \
+      --no-wait \
+      -- python my_script.py
+    ```
+
+    <Note>
+    When using `--filename`, the `RayJob` must set `spec.submissionMode: InteractiveMode`. `BackoffLimit` greater than 0 is not supported in `InteractiveMode`.
+    </Note>
+  </Accordion>
+
+  <Accordion title="log — Download Ray cluster logs">
+    Downloads logs from Ray pods and saves them to a local directory. Aliases: `logs`.
+
+    **Syntax:**
+    ```bash
+    kubectl ray log (RAYCLUSTER | TYPE/NAME) [FLAGS]
+    ```
+
+    **Flags:**
+
+    | Flag | Default | Description |
+    |------|---------|-------------|
+    | `--out-dir` | *(resource name as directory)* | Directory to save logs to |
+    | `--node-type` | `all` | Node type to collect logs from: `all`, `head`, or `worker` |
+    | `--namespace`, `-n` | `default` | Target namespace |
+
+    **Supported type prefixes:** `raycluster/`, `rayjob/`, `rayservice/` (the command resolves the associated cluster name automatically)
+
+    For each node, the command saves:
+    - `stdout.log` — container stdout from the Ray pod
+    - Files from `/tmp/ray/session_latest/logs/` — internal Ray log directory
+
+    **Examples:**
+    ```bash
+    # Download all logs from a Ray cluster
+    kubectl ray log my-raycluster
+
+    # Save logs to a specific directory
+    kubectl ray log my-raycluster --out-dir /tmp/ray-logs
+
+    # Download only head node logs
+    kubectl ray log my-raycluster --node-type head
+
+    # Download only worker logs
+    kubectl ray log my-raycluster --node-type worker
+
+    # Download logs for the cluster associated with a RayJob
+    kubectl ray log rayjob/my-rayjob
+
+    # Download logs for the cluster associated with a RayService
+    kubectl ray log rayservice/my-rayservice
+    ```
+  </Accordion>
+
+  <Accordion title="scale — Scale Ray cluster worker groups">
+    Updates the replica count, minimum replicas, or maximum replicas for a worker group in a `RayCluster`.
+
+    ```
+    kubectl ray scale cluster RAYCLUSTER [OPTIONS]
+    ```
+
+    ### scale cluster
+
+    **Syntax:**
+    ```bash
+    kubectl ray scale cluster RAYCLUSTER --worker-group WORKERGROUP [FLAGS]
+    ```
+
+    **Flags:**
+
+    | Flag | Short | Default | Description |
+    |------|-------|---------|-------------|
+    | `--worker-group`, `-w` | `-w` | **(required)** | Name of the worker group to scale |
+    | `--replicas`, `-r` | `-r` | *(unchanged)* | Desired number of replicas |
+    | `--min-replicas` | | *(unchanged)* | Minimum replicas |
+    | `--max-replicas` | | *(unchanged)* | Maximum replicas |
+    | `--namespace`, `-n` | | `default` | Target namespace |
+
+    At least one of `--replicas`, `--min-replicas`, or `--max-replicas` must be specified. The command validates that `min ≤ replicas ≤ max` and returns an error if the requested values are inconsistent.
+
+    If the current values already match the requested configuration, the command reports that no update was needed.
+
+    **Examples:**
+    ```bash
+    # Scale a worker group to 3 replicas
+    kubectl ray scale cluster my-cluster \
+      --worker-group my-group \
+      --replicas 3
+
+    # Update the maximum replicas bound
+    kubectl ray scale cluster my-cluster \
+      --worker-group my-group \
+      --max-replicas 10
+
+    # Update both min and max bounds
+    kubectl ray scale cluster my-cluster \
+      --worker-group my-group \
+      --min-replicas 2 \
+      --max-replicas 6
+
+    # Scale replicas and update bounds simultaneously
+    kubectl ray scale cluster my-cluster \
+      --worker-group my-group \
+      --replicas 5 \
+      --min-replicas 3 \
+      --max-replicas 7
+    ```
+  </Accordion>
+
+  <Accordion title="session — Port-forward to Ray resources">
+    Establishes persistent port-forwarding from localhost to the Ray head service. Automatically reconnects if the connection drops.
+
+    **Syntax:**
+    ```bash
+    kubectl ray session (RAYCLUSTER | TYPE/NAME) [FLAGS]
+    ```
+
+    **Flags:**
+
+    | Flag | Short | Default | Description |
+    |------|-------|---------|-------------|
+    | `--verbose`, `-v` | `-v` | `false` | Print the underlying `kubectl port-forward` command |
+    | `--namespace`, `-n` | | `default` | Target namespace |
+
+    **Forwarded ports by resource type:**
+
+    | Resource type | Ports forwarded |
+    |--------------|-----------------|
+    | `RayCluster` | Ray Dashboard `:8265`, Ray Interactive Client `:10001` |
+    | `RayJob` | Ray Dashboard `:8265` |
+    | `RayService` | Ray Dashboard `:8265`, Ray Serve `:8000` |
+
+    **Supported type prefixes:** `raycluster/`, `rayjob/`, `rayservice/`
+
+    **Examples:**
+    ```bash
+    # Forward to a Ray cluster (type inferred)
+    kubectl ray session my-raycluster
+
+    # Forward to a Ray cluster with explicit type
+    kubectl ray session raycluster/my-raycluster
+
+    # Forward to the cluster behind a RayJob
+    kubectl ray session rayjob/my-rayjob
+
+    # Forward to the cluster behind a RayService
+    kubectl ray session rayservice/my-rayservice
+    ```
+
+    After running this command, the Ray Dashboard is accessible at `http://localhost:8265`.
+
+    <Tip>
+    Use `kubectl ray session` before `kubectl ray job submit` if you want to monitor the Ray Dashboard while a job is running.
+    </Tip>
+  </Accordion>
+
+  <Accordion title="version — Print version information">
+    Prints the version of the kubectl ray plugin and the version of the KubeRay operator installed in the current cluster.
+
+    **Syntax:**
+    ```bash
+    kubectl ray version
+    ```
+
+    **Flags:** None beyond standard global flags.
+
+    **Example output:**
+    ```
+    kubectl ray plugin version: v1.3.0
+    KubeRay operator version: v1.3.0
+    ```
+
+    If the KubeRay operator is not found in the cluster (or was installed with a non-default release name), the command prints a warning instead of failing:
+
+    ```
+    kubectl ray plugin version: v1.3.0
+    warning: KubeRay operator installation cannot be found: <error>. Did you install it with the name "kuberay-operator"?
+    ```
+
+    During development builds (not built from a release tag), the version string includes the git commit hash and build time:
+
+    ```
+    kubectl ray plugin version: development (abc1234, built 2025-01-15T10:00:00Z)
+    ```
+  </Accordion>
+
+</AccordionGroup>

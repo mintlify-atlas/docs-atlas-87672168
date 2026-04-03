@@ -1,0 +1,68 @@
+---
+title: "Ecosystem Overview"
+description: "KubeRay integrations with observability, batch scheduling, ingress, and storage tools in the Kubernetes ecosystem."
+---
+
+KubeRay is designed to work alongside the broader Kubernetes ecosystem. Ray clusters managed by KubeRay expose standard interfaces that integrate with common platform tooling—no custom sidecars or proprietary agents required.
+
+## Integration categories
+
+<CardGroup cols={2}>
+  <Card title="Monitoring" icon="chart-line" href="/ecosystem/monitoring">
+    Scrape Ray metrics with Prometheus and visualize them in Grafana. KubeRay ships PodMonitor manifests and pre-built dashboards.
+  </Card>
+  <Card title="Batch scheduling" icon="calendar-clock" href="/ecosystem/batch-scheduling">
+    Enable gang scheduling and queue-based resource management with Volcano, Apache YuniKorn, Kueue, or scheduler-plugins.
+  </Card>
+  <Card title="Ingress" icon="globe" href="https://docs.ray.io/en/latest/cluster/kubernetes/user-guides/ingress.html">
+    Expose the Ray Dashboard and Ray Serve endpoints externally via Kubernetes Ingress or OpenShift Routes.
+  </Card>
+  <Card title="Storage" icon="database" href="https://docs.ray.io/en/latest/ray-core/handling-dependencies.html">
+    Mount persistent volumes, object stores, or shared filesystems into Ray pods for dataset access and checkpoint storage.
+  </Card>
+</CardGroup>
+
+## Supported integrations
+
+### Observability
+
+| Tool | What it provides |
+|------|-----------------|
+| **Prometheus** | Scrapes per-cluster metrics from Ray head and worker pods via `PodMonitor` or `ServiceMonitor` resources |
+| **Grafana** | Pre-built dashboards for cluster health, autoscaling, Ray Serve, training workloads, and LLM serving |
+| **KubeRay operator metrics** | Control-plane metrics emitted by the operator itself (reconcile latency, error rates) via a `ServiceMonitor` |
+| **AlertManager** | Example `PrometheusRule` for GCS availability alerting shipped in `config/prometheus/rules/` |
+
+### Batch scheduling
+
+| Scheduler | Gang scheduling | Queue management | How to enable |
+|-----------|:--------------:|:----------------:|---------------|
+| **Volcano** | Yes | Yes | `batchScheduler.name: volcano` |
+| **Apache YuniKorn** | Yes | Yes | `batchScheduler.name: yunikorn` |
+| **scheduler-plugins** (PodGroup) | Yes | No | `batchScheduler.name: scheduler-plugins` |
+| **Kueue** | Via `LocalQueue` | Yes | Set `managedBy: kueue.x-k8s.io/multikueue` on `RayJob` |
+| **Kai Scheduler** | Yes | Yes | `batchScheduler.name: kai-scheduler` |
+
+### Ingress and networking
+
+| Tool | Use case |
+|------|----------|
+| **Kubernetes Ingress** | Expose the Ray Dashboard (port 8265) and Ray Serve (port 8000) externally |
+| **OpenShift Routes** | KubeRay automatically creates Routes when running on OpenShift with ingress creation enabled |
+| **kubectl ray session** | Port-forward Dashboard, client, and Serve ports to localhost without an ingress controller |
+
+### Storage
+
+| Tool | Use case |
+|------|----------|
+| **Persistent Volumes** | Mount RWX volumes for shared dataset access across head and worker pods |
+| **S3 / GCS / Azure Blob** | Configure Ray's runtime environment to pull working directories from object storage |
+| **Redis** | Used for Global Control Store (GCS) fault tolerance; configure via `RayCluster.spec.headGroupSpec` |
+
+## External documentation
+
+- [Ray on Kubernetes ecosystem guide](https://docs.ray.io/en/latest/cluster/kubernetes/k8s-ecosystem/index.html)
+- [Prometheus & Grafana integration](https://docs.ray.io/en/latest/cluster/kubernetes/k8s-ecosystem/prometheus-grafana.html)
+- [Volcano batch scheduling](https://volcano.sh/en/docs/)
+- [Kueue documentation](https://kueue.sigs.k8s.io/docs/)
+- [Apache YuniKorn](https://yunikorn.apache.org/)

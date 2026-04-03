@@ -1,0 +1,175 @@
+---
+title: "Kubectl Plugin Overview"
+description: "Install and use the kubectl ray plugin to manage Ray clusters, jobs, and services directly from the command line."
+---
+
+The `kubectl ray` plugin extends `kubectl` with commands for managing Ray resources on Kubernetes. It provides a higher-level interface than raw `kubectl` commands, handling tasks like port-forwarding, log collection, and cluster provisioning with a single command.
+
+## What the plugin does
+
+- **Create and delete** Ray clusters and worker groups without writing YAML
+- **Get** cluster status, worker group details, node resource usage, and authentication tokens
+- **Submit jobs** to Ray clusters using the Ray Job API
+- **Forward ports** to Ray Dashboard, the interactive client, and Ray Serve endpoints
+- **Download logs** from head and worker nodes in bulk
+- **Scale** worker group replicas, minimum, and maximum bounds
+- **Report versions** for both the plugin and the installed KubeRay operator
+
+## Requirements
+
+- `kubectl` installed and configured with access to a Kubernetes cluster
+- KubeRay operator installed in the cluster (see the [quickstart](/quickstart))
+- For `kubectl ray job submit`: the `ray` Python package installed locally (provides the `ray` CLI used internally for job submission)
+
+## Installation
+
+<Tabs>
+  <Tab title="Krew (recommended)">
+    [Krew](https://krew.sigs.k8s.io/) is the plugin manager for `kubectl`. It is the easiest way to install and update the plugin.
+
+    <Steps>
+      <Step title="Install Krew">
+        Follow the [Krew installation guide](https://krew.sigs.k8s.io/docs/user-guide/setup/install/) for your operating system.
+
+        Verify Krew is installed:
+
+        ```bash
+        kubectl krew version
+        ```
+      </Step>
+
+      <Step title="Install the ray plugin">
+        ```bash
+        kubectl krew install ray
+        ```
+      </Step>
+
+      <Step title="Verify installation">
+        ```bash
+        kubectl ray version
+        ```
+
+        The command prints the plugin version and the KubeRay operator version detected in the current cluster.
+      </Step>
+
+      <Step title="Update the plugin">
+        To update to the latest release:
+
+        ```bash
+        kubectl krew upgrade ray
+        ```
+      </Step>
+    </Steps>
+  </Tab>
+
+  <Tab title="Manual binary install">
+    Download a pre-built binary from the [KubeRay releases page](https://github.com/ray-project/kuberay/releases).
+
+    <Steps>
+      <Step title="Download the binary">
+        Replace `VERSION` and `PLATFORM` with the appropriate values (e.g., `v1.3.0`, `linux_amd64`):
+
+        ```bash
+        curl -LO "https://github.com/ray-project/kuberay/releases/download/VERSION/kubectl-ray_VERSION_PLATFORM.tar.gz"
+        tar -xzf kubectl-ray_VERSION_PLATFORM.tar.gz
+        ```
+
+        Available platforms:
+        - `darwin_amd64`
+        - `darwin_arm64`
+        - `linux_amd64`
+        - `linux_arm64`
+      </Step>
+
+      <Step title="Move the binary to your PATH">
+        ```bash
+        chmod +x kubectl-ray
+        sudo mv kubectl-ray /usr/local/bin/
+        ```
+      </Step>
+
+      <Step title="Verify installation">
+        ```bash
+        kubectl ray version
+        ```
+      </Step>
+    </Steps>
+  </Tab>
+</Tabs>
+
+## Quick reference
+
+The following commands are available. Run `kubectl ray <command> --help` for full flag details.
+
+| Command | Description |
+|---------|-------------|
+| `kubectl ray get cluster` | List Ray clusters in the current namespace |
+| `kubectl ray get workergroup` | List worker groups across clusters |
+| `kubectl ray get node` | List Ray nodes (pods) with resource details |
+| `kubectl ray get token` | Retrieve the authentication token from a cluster |
+| `kubectl ray create cluster` | Create a new Ray cluster |
+| `kubectl ray create workergroup` | Add a worker group to an existing cluster |
+| `kubectl ray delete` | Delete Ray clusters, jobs, or services |
+| `kubectl ray job submit` | Submit a Ray job to a cluster |
+| `kubectl ray log` | Download logs from a Ray cluster |
+| `kubectl ray session` | Port-forward local ports to a Ray resource |
+| `kubectl ray scale cluster` | Scale worker group replicas |
+| `kubectl ray version` | Print plugin and operator versions |
+
+<Tip>
+The `get` command accepts `list` as an alias. Commands that accept a resource name also support tab completion for cluster and worker group names.
+</Tip>
+
+## Global flags
+
+All `kubectl ray` commands inherit standard `kubectl` configuration flags:
+
+| Flag | Description |
+|------|-------------|
+| `--namespace`, `-n` | Target namespace (defaults to `default` when not specified) |
+| `--context` | kubeconfig context to use |
+| `--kubeconfig` | Path to the kubeconfig file |
+| `--server` | Kubernetes API server address |
+
+## Krew plugin manifest
+
+The plugin is distributed via Krew with the following manifest (`.krew.yaml`):
+
+```yaml
+apiVersion: krew.googlecontainertools.github.com/v1alpha2
+kind: Plugin
+metadata:
+  name: ray
+spec:
+  homepage: https://github.com/ray-project/kuberay/tree/master/kubectl-plugin
+  platforms:
+    - selector:
+        matchLabels:
+          os: darwin
+          arch: amd64
+      bin: kubectl-ray
+    - selector:
+        matchLabels:
+          os: darwin
+          arch: arm64
+      bin: kubectl-ray
+    - selector:
+        matchLabels:
+          os: linux
+          arch: amd64
+      bin: kubectl-ray
+    - selector:
+        matchLabels:
+          os: linux
+          arch: arm64
+      bin: kubectl-ray
+  shortDescription: Ray kubectl plugin
+  description: |
+    Kubectl plugin/extension for Kuberay CLI that provides the ability to manage
+    ray resources. Read more documentation at:
+    https://github.com/ray-project/kuberay/tree/master/kubectl-plugin
+```
+
+## Next steps
+
+- [Command reference](/kubectl-plugin/commands) — Full flag documentation for every command

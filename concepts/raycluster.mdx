@@ -1,0 +1,241 @@
+---
+title: "RayCluster"
+description: "Manage the full lifecycle of a Ray cluster on Kubernetes, including autoscaling, fault tolerance, suspension, and authentication."
+---
+
+A `RayCluster` is a Kubernetes custom resource that describes the desired state of a Ray cluster. The KubeRay operator watches `RayCluster` objects and reconciles the underlying Pods, Services, and ConfigMaps to match the spec. You create one `RayCluster` per logical cluster; multiple independent clusters can coexist in the same namespace.
+
+<CardGroup cols={2}>
+  <Card title="RayJob" icon="bolt" href="/concepts/rayjob">
+    Run batch jobs that automatically provision a RayCluster.
+  </Card>
+  <Card title="RayService" icon="network-wired" href="/concepts/rayservice">
+    Deploy Ray Serve applications on top of a managed RayCluster.
+  </Card>
+  <Card title="Autoscaling" icon="arrow-up-right-dots" href="/concepts/autoscaling">
+    Scale worker groups up and down based on workload demand.
+  </Card>
+  <Card title="API Reference" icon="code" href="/api/raycluster">
+    Full field reference for the RayCluster CRD.
+  </Card>
+</CardGroup>
+
+## Head node and worker nodes
+
+Every Ray cluster has one **head node** and zero or more **worker nodes**. The head node runs the Ray GCS (Global Control Store), the dashboard, and the autoscaler sidecar when autoscaling is enabled. Worker nodes run tasks, actors, and object store shards.
+
+KubeRay models this distinction directly in the spec:
+
+- `headGroupSpec` — defines exactly one head Pod template.
+- `workerGroupSpecs` — defines one or more named worker groups, each with its own Pod template and replica counts.
+
+## Complete example
+
+```yaml
+apiVersion: ray.io/v1
+kind: RayCluster
+metadata:
+  name: my-raycluster
+  namespace: default
+spec:
+  rayVersion: "2.47.0"
+  enableInTreeAutoscaling: true
+  autoscalerOptions:
+    upscalingMode: Default
+    idleTimeoutSeconds: 60
+    version: v2
+    resources:
+      requests:
+        cpu: "500m"
+        memory: "512Mi"
+      limits:
+        cpu: "500m"
+        memory: "512Mi"
+  headGroupSpec:
+    serviceType: ClusterIP
+    rayStartParams:
+      dashboard-host: "0.0.0.0"
+    template:
+      spec:
+        containers:
+          - name: ray-head
+            image: rayproject/ray:2.47.0
+            resources:
+              requests:
+                cpu: "2"
+                memory: "4Gi"
+              limits:
+                cpu: "2"
+                memory: "4Gi"
+  workerGroupSpecs:
+    - groupName: small-group
+      replicas: 2
+      minReplicas: 1
+      maxReplicas: 5
+      rayStartParams: {}
+      template:
+        spec:
+          containers:
+            - name: ray-worker
+              image: rayproject/ray:2.47.0
+              resources:
+                requests:
+                  cpu: "1"
+                  memory: "2Gi"
+                limits:
+                  cpu: "1"
+                  memory: "2Gi"
+```
+
+## Spec reference
+
+<AccordionGroup>
+  <Accordion title="headGroupSpec">
+    The `headGroupSpec` configures the single head Pod.
+
+    | Field | Type | Description |
+    |---|---|---|
+    | `template` | `PodTemplateSpec` | Full Kubernetes Pod template for the head node. |
+    | `rayStartParams` | `map[string]string` | Flags passed to `ray start` on the head node, e.g. `dashboard-host`, `object-store-memory`. |
+    | `serviceType` | `ServiceType` | Kubernetes Service type for the head service (`ClusterIP`, `NodePort`, `LoadBalancer`). Workers use this service to connect. |
+    | `headService` | `Service` | Override the Kubernetes Service created for the head Pod. |
+    | `enableIngress` | `bool` | When `true`, the operator creates an Ingress for the head service. |
+    | `resources` | `map[string]string` | Ray-level resource quantities advertised to the scheduler. These override `rayStartParams` but do not affect Pod resource requests. |
+    | `labels` | `map[string]string` | Ray node labels applied to the head Pod, overriding `--labels` in `rayStartParams`. |
+  </Accordion>
+
+  <Accordion title="workerGroupSpecs">
+    `workerGroupSpecs` is a list; each entry represents a distinct worker group. You can define groups with different hardware profiles (e.g., CPU-only vs. GPU) in a single cluster.
+
+    | Field | Type | Default | Description |
+    |---|---|---|---|
+    | `groupName` | `string` | — | Unique name for this worker group. |
+    | `replicas` | `int32` | `0` | Desired number of worker Pods. |
+    | `minReplicas` | `int32` | `0` | Minimum Pods (used by the autoscaler). |
+    | `maxReplicas` | `int32` | `2147483647` | Maximum Pods (used by the autoscaler). |
+    | `numOfHosts` | `int32` | `1` | Number of Pods created per replica (useful for multi-host TPU workloads). |
+    | `idleTimeoutSeconds` | `int32` | — | Seconds before the v2 autoscaler terminates an idle Pod of this type. Falls back to `autoscalerOptions.idleTimeoutSeconds` if unset. |
+    | `template` | `PodTemplateSpec` | — | Pod template for workers in this group. |
+    | `rayStartParams` | `map[string]string` | — | Flags passed to `ray start` on each worker. |
+    | `resources` | `map[string]string` | — | Ray-level resource quantities for this group. |
+    | `labels` | `map[string]string` | — | Ray node labels for this group. |
+    | `scaleStrategy` | `ScaleStrategy` | — | Specify exact Pod names to remove during scale-down via `workersToDelete`. |
+  </Accordion>
+
+  <Accordion title="autoscalerOptions">
+    Configure the Ray autoscaler sidecar that runs in the head Pod. This field is only active when `enableInTreeAutoscaling: true`.
+
+    | Field | Type | Description |
+    |---|---|---|
+    | `upscalingMode` | `Default \| Conservative \| Aggressive` | Rate-limit control for adding new workers. See [Autoscaling](/concepts/autoscaling). |
+    | `idleTimeoutSeconds` | `int32` | Seconds of idle time before a worker Pod is removed. Default is 60. |
+    | `version` | `v1 \| v2` | Autoscaler version to use. Defaults to `v2` for Ray ≥ 2.47.0. |
+    | `resources` | `ResourceRequirements` | CPU and memory for the autoscaler sidecar container. Default: 500m CPU, 512Mi memory. |
+    | `image` | `string` | Override the autoscaler container image (testing/development only). |
+    | `env` | `[]EnvVar` | Environment variables for the autoscaler container. |
+    | `volumeMounts` | `[]VolumeMount` | Volume mounts for the autoscaler container (e.g., for TLS). |
+  </Accordion>
+
+  <Accordion title="gcsFaultToleranceOptions">
+    Enable GCS fault tolerance by persisting GCS data to an external Redis store. When configured, the cluster can recover from head node failures without losing actor or task state.
+
+    | Field | Type | Description |
+    |---|---|---|
+    | `redisAddress` | `string` | Address of the Redis server (required). |
+    | `externalStorageNamespace` | `string` | Namespace prefix for keys stored in Redis. |
+    | `redisUsername` | `RedisCredential` | Redis username — inline `value` or a Kubernetes `valueFrom` secret reference. |
+    | `redisPassword` | `RedisCredential` | Redis password — inline `value` or a Kubernetes `valueFrom` secret reference. |
+
+    ```yaml
+    gcsFaultToleranceOptions:
+      redisAddress: "redis:6379"
+      redisPassword:
+        valueFrom:
+          secretKeyRef:
+            name: redis-credentials
+            key: password
+    ```
+  </Accordion>
+
+  <Accordion title="authOptions">
+    Control authentication for the Ray cluster.
+
+    | Field | Type | Description |
+    |---|---|---|
+    | `mode` | `disabled \| token` | Authentication mode. Defaults to `token`. |
+    | `secretName` | `string` | Name of an existing Secret containing `auth_token`. When set, KubeRay skips generating a token Secret. |
+    | `enableK8sTokenAuth` | `bool` | Delegate authentication to the Kubernetes API server using ServiceAccount tokens. Requires RBAC granting the `ray:write` verb to the Raylet ServiceAccount. |
+
+    <Warning>
+      `enableK8sTokenAuth` is only supported for standalone `RayCluster` objects. It is not supported when the cluster is managed by a `RayJob` or `RayService`.
+    </Warning>
+  </Accordion>
+
+  <Accordion title="upgradeStrategy">
+    Control how Pods are replaced during a spec update.
+
+    | Type | Behavior |
+    |---|---|
+    | `Recreate` | All existing head and worker Pods are deleted before new ones are created. |
+    | `None` | No Pods are replaced. The spec update is accepted but no rollout occurs. |
+
+    ```yaml
+    upgradeStrategy:
+      type: Recreate
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Suspension
+
+Setting `spec.suspend: true` instructs the operator to delete all head and worker Pods while preserving the `RayCluster` object. This is useful for temporarily freeing resources without losing configuration.
+
+```yaml
+spec:
+  suspend: true
+```
+
+The operator sets two conditions on the cluster during suspension:
+
+- `RayClusterSuspending` — becomes `true` while Pods are being deleted.
+- `RayClusterSuspended` — becomes `true` once all Pods are deleted.
+
+These two conditions cannot both be `true` simultaneously. Set `suspend: false` to resume — the operator recreates all Pods from the spec.
+
+<Note>
+  Suspension is also used internally by `RayJob` when `DeletionStrategy` is set to `DeleteWorkers`. The `WorkerGroupSpec.suspend` field is not intended for direct user configuration in that context.
+</Note>
+
+## Lifecycle conditions
+
+The `status.conditions` array contains standard Kubernetes conditions that describe the cluster's health. The `status.state` field (deprecated in favour of conditions) may be `ready`, `failed`, or `suspended`.
+
+| Condition | Meaning |
+|---|---|
+| `RayClusterProvisioned` | All Ray Pods were ready for the first time. This condition is only set to `true` once and does not revert. |
+| `HeadPodReady` | The head Pod is currently ready to accept requests. |
+| `ReplicaFailure` | One or more Pods failed to be created or deleted. |
+| `RayClusterSuspending` | A suspension is in progress — Pods are being deleted. |
+| `RayClusterSuspended` | All Pods have been deleted and the cluster is fully suspended. |
+
+```bash
+kubectl get raycluster my-raycluster -o jsonpath='{.status.conditions}'
+```
+
+## Status fields
+
+| Field | Description |
+|---|---|
+| `status.head.podIP` | IP address of the head Pod. |
+| `status.head.serviceIP` | IP address of the head Service. |
+| `status.endpoints` | Map of named endpoints exposed by the cluster (e.g., `dashboard`, `gcs-server`). |
+| `status.desiredWorkerReplicas` | Total desired worker Pods across all groups (sum of `replicas × numOfHosts`). |
+| `status.readyWorkerReplicas` | Number of worker Pods currently in `Ready` state. |
+| `status.availableWorkerReplicas` | Number of worker Pods that are running. |
+| `status.desiredCPU` | Total CPU requested across all Pods. |
+| `status.desiredMemory` | Total memory requested across all Pods. |
+| `status.desiredGPU` | Total GPU requested across all Pods. |
+
+## Kueue integration
+
+Set `spec.managedBy: kueue.x-k8s.io/multikueue` to delegate reconciliation to Kueue for multi-cluster job queuing. When set, the KubeRay operator does not reconcile the cluster — Kueue takes ownership. This field is immutable after creation.

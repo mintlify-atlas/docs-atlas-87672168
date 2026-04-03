@@ -1,0 +1,304 @@
+---
+title: "RayJob quickstart"
+description: "Submit a batch Ray job on Kubernetes using KubeRay. The operator automatically provisions a RayCluster, runs your job, and optionally cleans up the cluster when the job finishes."
+---
+
+`RayJob` is a Kubernetes resource that ties a Ray job to its own `RayCluster`. When you create a `RayJob`, the KubeRay operator creates a `RayCluster`, waits for it to become ready, then submits your entrypoint command. You can configure the cluster to be deleted automatically after the job finishes, making `RayJob` ideal for batch workloads.
+
+## Prerequisites
+
+- A Kubernetes cluster running version 1.23 or later
+- `kubectl` configured to connect to your cluster
+- Helm 3 installed
+
+<Steps>
+
+<Step title="Install the KubeRay operator">
+
+If you have not already installed the KubeRay operator, add the Helm repository and install it:
+
+```bash
+helm repo add kuberay https://ray-project.github.io/kuberay-helm/
+helm repo update
+helm install kuberay-operator kuberay/kuberay-operator
+```
+
+Verify the operator is running:
+
+```bash
+kubectl get pods -l app.kubernetes.io/name=kuberay-operator
+```
+
+</Step>
+
+<Step title="Create the job code ConfigMap">
+
+The sample job mounts a Python script from a ConfigMap. Create it first:
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ray-job-code-sample
+data:
+  sample_code.py: |
+    import ray
+    import os
+    import requests
+
+    ray.init()
+
+    @ray.remote
+    class Counter:
+        def __init__(self):
+            self.name = os.getenv("counter_name")
+            assert self.name == "test_counter"
+            self.counter = 0
+
+        def inc(self):
+            self.counter += 1
+
+        def get_counter(self):
+            return "{} got {}".format(self.name, self.counter)
+
+    counter = Counter.remote()
+
+    for _ in range(5):
+        ray.get(counter.inc.remote())
+        print(ray.get(counter.get_counter.remote()))
+
+    assert requests.__version__ == "2.26.0"
+```
+
+Save the above as `ray-job-code-sample.yaml` and apply it:
+
+```bash
+kubectl apply -f ray-job-code-sample.yaml
+```
+
+</Step>
+
+<Step title="Create a RayJob manifest">
+
+Create a file named `rayjob-sample.yaml` with the following content. This example uses `shutdownAfterJobFinishes: true` so the cluster is deleted after the job completes, and sets `ttlSecondsAfterFinished: 10` to add a short grace period before deletion.
+
+```yaml
+apiVersion: ray.io/v1
+kind: RayJob
+metadata:
+  name: rayjob-sample
+spec:
+  entrypoint: python /home/ray/samples/sample_code.py
+
+  # Delete the RayCluster 10 seconds after the job finishes.
+  shutdownAfterJobFinishes: true
+  ttlSecondsAfterFinished: 10
+
+  # Runtime dependencies installed at job start.
+  runtimeEnvYAML: |
+    pip:
+      - requests==2.26.0
+      - pendulum==2.1.2
+    env_vars:
+      counter_name: "test_counter"
+
+  rayClusterSpec:
+    rayVersion: '2.52.0'
+    headGroupSpec:
+      rayStartParams: {}
+      template:
+        spec:
+          containers:
+          - name: ray-head
+            image: rayproject/ray:2.52.0
+            ports:
+            - containerPort: 6379
+              name: gcs-server
+            - containerPort: 8265
+              name: dashboard
+            - containerPort: 10001
+              name: client
+            resources:
+              limits:
+                cpu: "1"
+                memory: "5Gi"
+              requests:
+                cpu: "1"
+                memory: "2Gi"
+            volumeMounts:
+            - mountPath: /home/ray/samples
+              name: code-sample
+          volumes:
+          - name: code-sample
+            configMap:
+              name: ray-job-code-sample
+              items:
+              - key: sample_code.py
+                path: sample_code.py
+    workerGroupSpecs:
+    - replicas: 1
+      minReplicas: 1
+      maxReplicas: 5
+      groupName: small-group
+      rayStartParams: {}
+      template:
+        spec:
+          containers:
+          - name: ray-worker
+            image: rayproject/ray:2.52.0
+            resources:
+              limits:
+                cpu: "1"
+              requests:
+                cpu: "200m"
+```
+
+<Note>
+  The `entrypoint` field is the shell command that KubeRay passes to `ray job submit`. It runs in the context of the `runtimeEnvYAML` environment you define.
+</Note>
+
+</Step>
+
+<Step title="Submit the RayJob">
+
+Apply the manifest to create the `RayJob`:
+
+```bash
+kubectl apply -f rayjob-sample.yaml
+```
+
+KubeRay immediately begins provisioning a `RayCluster`. Once the cluster is ready, the operator creates a submitter Kubernetes Job that runs `ray job submit` against the cluster's dashboard endpoint.
+
+</Step>
+
+<Step title="Monitor job status">
+
+Check the overall `RayJob` status, which tracks both the deployment lifecycle and the Ray job's execution status:
+
+```bash
+kubectl get rayjob rayjob-sample
+```
+
+```
+NAME             JOB STATUS   DEPLOYMENT STATUS   RAY CLUSTER NAME                START TIME             END TIME   AGE
+rayjob-sample    RUNNING      Running             rayjob-sample-raycluster-xxxxx   2024-01-01T00:00:00Z              2m
+```
+
+The two status fields are:
+
+- **JOB STATUS** — the Ray job status reported by the Ray cluster: `PENDING`, `RUNNING`, `SUCCEEDED`, `FAILED`, or `STOPPED`.
+- **DEPLOYMENT STATUS** — the KubeRay deployment lifecycle: `Initializing`, `Running`, `Complete`, or `Failed`.
+
+Watch for the job to reach `SUCCEEDED`:
+
+```bash
+kubectl get rayjob rayjob-sample -w
+```
+
+<Tip>
+  You can also describe the resource to see event history and failure reasons: `kubectl describe rayjob rayjob-sample`.
+</Tip>
+
+</Step>
+
+<Step title="Check job output">
+
+Find the submitter Job that KubeRay created (in `K8sJobMode`, the default):
+
+```bash
+kubectl get jobs
+```
+
+Get the logs from the submitter Pod to see your job's printed output:
+
+```bash
+kubectl logs -l job-name=$(kubectl get rayjob rayjob-sample -o jsonpath='{.status.rayClusterName}') --tail=50
+```
+
+Alternatively, port-forward the Ray dashboard and view job logs there:
+
+```bash
+kubectl port-forward service/$(kubectl get rayjob rayjob-sample -o jsonpath='{.status.rayClusterName}')-head-svc 8265:8265
+```
+
+Then open `http://localhost:8265` and navigate to **Jobs**.
+
+</Step>
+
+<Step title="Observe automatic cleanup">
+
+Because `shutdownAfterJobFinishes: true` is set, once the job reaches a terminal state (`SUCCEEDED`, `FAILED`, or `STOPPED`), KubeRay waits `ttlSecondsAfterFinished` seconds (10 in this example) and then deletes the `RayCluster`. The `RayJob` object itself remains so you can inspect the final status.
+
+```bash
+kubectl get rayjob rayjob-sample
+```
+
+```
+NAME             JOB STATUS   DEPLOYMENT STATUS   RAY CLUSTER NAME   START TIME             END TIME               AGE
+rayjob-sample    SUCCEEDED    Complete                                2024-01-01T00:00:00Z   2024-01-01T00:01:30Z   5m
+```
+
+The `RAY CLUSTER NAME` column is empty once the cluster has been deleted.
+
+</Step>
+
+<Step title="Clean up">
+
+Delete the `RayJob` object and the ConfigMap:
+
+```bash
+kubectl delete rayjob rayjob-sample
+kubectl delete configmap ray-job-code-sample
+```
+
+</Step>
+
+</Steps>
+
+## The `shutdownAfterJobFinishes` option
+
+Setting `shutdownAfterJobFinishes: true` is the primary way to ensure ephemeral clusters are cleaned up. Combine it with `ttlSecondsAfterFinished` to add a grace period before deletion:
+
+```yaml
+spec:
+  shutdownAfterJobFinishes: true
+  ttlSecondsAfterFinished: 60   # wait 60 s after job finishes, then delete the cluster
+```
+
+<Warning>
+  `ttlSecondsAfterFinished` has no effect unless `shutdownAfterJobFinishes` is set to `true`.
+</Warning>
+
+If you want to cap the total allowed runtime of a job (including the time spent provisioning the cluster), set `activeDeadlineSeconds`:
+
+```yaml
+spec:
+  activeDeadlineSeconds: 600   # fail the job if it is still active after 10 minutes
+```
+
+To limit only the time before the job reaches the `Running` state (useful for detecting stuck initializations), use `preRunningDeadlineSeconds`:
+
+```yaml
+spec:
+  preRunningDeadlineSeconds: 300   # fail if the job hasn't started within 5 minutes
+```
+
+## Submission modes
+
+| Mode | Description |
+|---|---|
+| `K8sJobMode` (default) | KubeRay creates a Kubernetes Job that runs `ray job submit`. |
+| `HTTPMode` | KubeRay sends an HTTP request to the RayCluster dashboard endpoint. |
+| `SidecarMode` | KubeRay injects a sidecar container into the head Pod to submit the job. |
+| `InteractiveMode` | KubeRay does not submit the job — you provide the submission ID yourself. |
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="RayCluster quickstart" icon="server" href="/quickstart/raycluster">
+    Deploy a persistent Ray cluster and access the dashboard.
+  </Card>
+  <Card title="RayService quickstart" icon="globe" href="/quickstart/rayservice">
+    Deploy Ray Serve applications with zero-downtime upgrades.
+  </Card>
+</CardGroup>

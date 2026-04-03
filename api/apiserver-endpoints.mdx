@@ -1,0 +1,516 @@
+---
+title: "APIServer endpoints"
+description: "REST endpoint reference for managing RayCluster, RayJob, and RayService resources via the KubeRay APIServer V2."
+---
+
+All endpoints follow the Kubernetes API path convention:
+
+```
+<baseURL>/apis/ray.io/v1/namespaces/{namespace}/{resourceType}
+```
+
+The examples below assume the APIServer is port-forwarded to `http://localhost:31888`. Replace `default` with your target namespace.
+
+<Note>
+  These endpoints use the KubeRay APIServer V2 interface. The V1 APIServer (paths like `/apis/v1/namespaces/{namespace}/clusters`) is deprecated. Use the V2 paths documented here.
+</Note>
+
+---
+
+<Tabs>
+  <Tab title="RayCluster">
+
+## RayCluster endpoints
+
+### List RayClusters
+
+```
+GET /apis/ray.io/v1/namespaces/{namespace}/rayclusters
+```
+
+Returns all RayClusters in the specified namespace.
+
+**Query parameters:**
+
+| Parameter | Description |
+|---|---|
+| `labelSelector` | Filter by label (e.g. `env=prod`). URL-encode the value. |
+| `fieldSelector` | Filter by resource field (e.g. `metadata.name=my-cluster`). URL-encode the value. |
+
+```bash
+curl http://localhost:31888/apis/ray.io/v1/namespaces/default/rayclusters
+```
+
+Filter by label:
+
+```bash
+curl "http://localhost:31888/apis/ray.io/v1/namespaces/default/rayclusters?labelSelector=env%3Dprod"
+```
+
+---
+
+### Create a RayCluster
+
+```
+POST /apis/ray.io/v1/namespaces/{namespace}/rayclusters
+```
+
+Creates a new RayCluster. The request body is a full `RayCluster` resource in JSON or YAML.
+
+```bash
+curl -X POST http://localhost:31888/apis/ray.io/v1/namespaces/default/rayclusters \
+  -H "Content-Type: application/json" \
+  -d '{
+    "apiVersion": "ray.io/v1",
+    "kind": "RayCluster",
+    "metadata": {
+      "name": "my-raycluster",
+      "namespace": "default"
+    },
+    "spec": {
+      "rayVersion": "2.52.0",
+      "headGroupSpec": {
+        "rayStartParams": {
+          "dashboard-host": "0.0.0.0"
+        },
+        "template": {
+          "spec": {
+            "containers": [
+              {
+                "name": "ray-head",
+                "image": "rayproject/ray:2.52.0",
+                "resources": {
+                  "requests": { "cpu": "1", "memory": "2Gi" },
+                  "limits":   { "cpu": "1", "memory": "2Gi" }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "workerGroupSpecs": [
+        {
+          "groupName": "workers",
+          "replicas": 1,
+          "minReplicas": 0,
+          "maxReplicas": 5,
+          "rayStartParams": {},
+          "template": {
+            "spec": {
+              "containers": [
+                {
+                  "name": "ray-worker",
+                  "image": "rayproject/ray:2.52.0",
+                  "resources": {
+                    "requests": { "cpu": "1", "memory": "2Gi" },
+                    "limits":   { "cpu": "1", "memory": "2Gi" }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }'
+```
+
+You can also pipe a YAML file directly:
+
+```bash
+curl -X POST http://localhost:31888/apis/ray.io/v1/namespaces/default/rayclusters \
+  -H "Content-Type: application/yaml" \
+  --data-binary @raycluster.yaml
+```
+
+---
+
+### Get a RayCluster
+
+```
+GET /apis/ray.io/v1/namespaces/{namespace}/rayclusters/{name}
+```
+
+Returns the full RayCluster resource including current status.
+
+```bash
+curl http://localhost:31888/apis/ray.io/v1/namespaces/default/rayclusters/my-raycluster
+```
+
+---
+
+### Update a RayCluster (full replace)
+
+```
+PUT /apis/ray.io/v1/namespaces/{namespace}/rayclusters/{name}
+```
+
+Replaces the RayCluster with the provided resource body. Must include the full resource spec.
+
+```bash
+curl -X PUT http://localhost:31888/apis/ray.io/v1/namespaces/default/rayclusters/my-raycluster \
+  -H "Content-Type: application/json" \
+  -d @updated-raycluster.json
+```
+
+---
+
+### Patch a RayCluster (partial update)
+
+```
+PATCH /apis/ray.io/v1/namespaces/{namespace}/rayclusters/{name}
+```
+
+Applies a partial update using JSON merge patch. Only the fields you provide are changed.
+
+```bash
+curl -X PATCH http://localhost:31888/apis/ray.io/v1/namespaces/default/rayclusters/my-raycluster \
+  -H "Content-Type: application/merge-patch+json" \
+  -d '{
+    "metadata": {
+      "annotations": {
+        "example.com/owner": "team-ml"
+      }
+    }
+  }'
+```
+
+---
+
+### Delete a RayCluster
+
+```
+DELETE /apis/ray.io/v1/namespaces/{namespace}/rayclusters/{name}
+```
+
+Deletes the RayCluster and all managed resources (head pod, worker pods, services).
+
+```bash
+curl -X DELETE http://localhost:31888/apis/ray.io/v1/namespaces/default/rayclusters/my-raycluster
+```
+
+  </Tab>
+  <Tab title="RayJob">
+
+## RayJob endpoints
+
+### List RayJobs
+
+```
+GET /apis/ray.io/v1/namespaces/{namespace}/rayjobs
+```
+
+Returns all RayJobs in the specified namespace.
+
+**Query parameters:**
+
+| Parameter | Description |
+|---|---|
+| `labelSelector` | Filter by label (e.g. `team=ml`). URL-encode the value. |
+| `fieldSelector` | Filter by resource field (e.g. `metadata.name=my-job`). URL-encode the value. |
+
+```bash
+curl http://localhost:31888/apis/ray.io/v1/namespaces/default/rayjobs
+```
+
+Filter by label:
+
+```bash
+curl "http://localhost:31888/apis/ray.io/v1/namespaces/default/rayjobs?labelSelector=team%3Dml"
+```
+
+---
+
+### Create a RayJob
+
+```
+POST /apis/ray.io/v1/namespaces/{namespace}/rayjobs
+```
+
+Creates a new RayJob. The request body is a full `RayJob` resource.
+
+```bash
+curl -X POST http://localhost:31888/apis/ray.io/v1/namespaces/default/rayjobs \
+  -H "Content-Type: application/json" \
+  -d '{
+    "apiVersion": "ray.io/v1",
+    "kind": "RayJob",
+    "metadata": {
+      "name": "my-rayjob",
+      "namespace": "default"
+    },
+    "spec": {
+      "entrypoint": "python my_script.py",
+      "runtimeEnvYAML": "pip:\n  - requests==2.26.0\n",
+      "submissionMode": "K8sJobMode",
+      "shutdownAfterJobFinishes": true,
+      "ttlSecondsAfterFinished": 60,
+      "rayClusterSpec": {
+        "rayVersion": "2.46.0",
+        "headGroupSpec": {
+          "rayStartParams": {
+            "dashboard-host": "0.0.0.0"
+          },
+          "template": {
+            "spec": {
+              "containers": [
+                {
+                  "name": "ray-head",
+                  "image": "rayproject/ray:2.46.0",
+                  "resources": {
+                    "requests": { "cpu": "1", "memory": "2Gi" },
+                    "limits":   { "cpu": "1", "memory": "2Gi" }
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "workerGroupSpecs": [
+          {
+            "groupName": "workers",
+            "replicas": 1,
+            "minReplicas": 0,
+            "maxReplicas": 5,
+            "rayStartParams": {},
+            "template": {
+              "spec": {
+                "containers": [
+                  {
+                    "name": "ray-worker",
+                    "image": "rayproject/ray:2.46.0",
+                    "resources": {
+                      "requests": { "cpu": "1", "memory": "2Gi" },
+                      "limits":   { "cpu": "1", "memory": "2Gi" }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      }
+    }
+  }'
+```
+
+---
+
+### Get a RayJob
+
+```
+GET /apis/ray.io/v1/namespaces/{namespace}/rayjobs/{name}
+```
+
+Returns the full RayJob resource including current status (job status, deployment status, cluster name, dashboard URL).
+
+```bash
+curl http://localhost:31888/apis/ray.io/v1/namespaces/default/rayjobs/my-rayjob
+```
+
+---
+
+### Delete a RayJob
+
+```
+DELETE /apis/ray.io/v1/namespaces/{namespace}/rayjobs/{name}
+```
+
+Deletes the RayJob. If a RayCluster was provisioned for the job, it is also deleted.
+
+```bash
+curl -X DELETE http://localhost:31888/apis/ray.io/v1/namespaces/default/rayjobs/my-rayjob
+```
+
+  </Tab>
+  <Tab title="RayService">
+
+## RayService endpoints
+
+### List RayServices
+
+```
+GET /apis/ray.io/v1/namespaces/{namespace}/rayservices
+```
+
+Returns all RayServices in the specified namespace.
+
+**Query parameters:**
+
+| Parameter | Description |
+|---|---|
+| `labelSelector` | Filter by label (e.g. `app=inference`). URL-encode the value. |
+| `fieldSelector` | Filter by resource field (e.g. `metadata.name=my-service`). URL-encode the value. |
+
+```bash
+curl http://localhost:31888/apis/ray.io/v1/namespaces/default/rayservices
+```
+
+---
+
+### Create a RayService
+
+```
+POST /apis/ray.io/v1/namespaces/{namespace}/rayservices
+```
+
+Creates a new RayService. The request body is a full `RayService` resource.
+
+```bash
+curl -X POST http://localhost:31888/apis/ray.io/v1/namespaces/default/rayservices \
+  -H "Content-Type: application/json" \
+  -d '{
+    "apiVersion": "ray.io/v1",
+    "kind": "RayService",
+    "metadata": {
+      "name": "my-rayservice",
+      "namespace": "default"
+    },
+    "spec": {
+      "serveConfigV2": "applications:\n  - name: my_app\n    import_path: my_module.graph\n    route_prefix: /\n    deployments:\n      - name: MyDeployment\n        num_replicas: 2\n",
+      "upgradeStrategy": {
+        "type": "NewCluster"
+      },
+      "rayClusterConfig": {
+        "rayVersion": "2.46.0",
+        "headGroupSpec": {
+          "rayStartParams": {
+            "dashboard-host": "0.0.0.0"
+          },
+          "template": {
+            "spec": {
+              "containers": [
+                {
+                  "name": "ray-head",
+                  "image": "rayproject/ray:2.46.0",
+                  "resources": {
+                    "requests": { "cpu": "2", "memory": "4Gi" },
+                    "limits":   { "cpu": "2", "memory": "4Gi" }
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "workerGroupSpecs": [
+          {
+            "groupName": "workers",
+            "replicas": 2,
+            "minReplicas": 1,
+            "maxReplicas": 10,
+            "rayStartParams": {},
+            "template": {
+              "spec": {
+                "containers": [
+                  {
+                    "name": "ray-worker",
+                    "image": "rayproject/ray:2.46.0",
+                    "resources": {
+                      "requests": { "cpu": "2", "memory": "4Gi" },
+                      "limits":   { "cpu": "2", "memory": "4Gi" }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      }
+    }
+  }'
+```
+
+---
+
+### Get a RayService
+
+```
+GET /apis/ray.io/v1/namespaces/{namespace}/rayservices/{name}
+```
+
+Returns the full RayService resource including current status (service status, application statuses, endpoint count).
+
+```bash
+curl http://localhost:31888/apis/ray.io/v1/namespaces/default/rayservices/my-rayservice
+```
+
+---
+
+### Update a RayService (full replace)
+
+```
+PUT /apis/ray.io/v1/namespaces/{namespace}/rayservices/{name}
+```
+
+Replaces the RayService with the provided resource body. Triggers the configured `upgradeStrategy` if the cluster spec or serve config changes.
+
+```bash
+curl -X PUT http://localhost:31888/apis/ray.io/v1/namespaces/default/rayservices/my-rayservice \
+  -H "Content-Type: application/json" \
+  -d @updated-rayservice.json
+```
+
+---
+
+### Patch a RayService (partial update)
+
+```
+PATCH /apis/ray.io/v1/namespaces/{namespace}/rayservices/{name}
+```
+
+Applies a partial update using JSON merge patch.
+
+```bash
+curl -X PATCH http://localhost:31888/apis/ray.io/v1/namespaces/default/rayservices/my-rayservice \
+  -H "Content-Type: application/merge-patch+json" \
+  -d '{
+    "spec": {
+      "serveConfigV2": "applications:\n  - name: my_app\n    import_path: my_module.graph\n    route_prefix: /\n    deployments:\n      - name: MyDeployment\n        num_replicas: 4\n"
+    }
+  }'
+```
+
+---
+
+### Delete a RayService
+
+```
+DELETE /apis/ray.io/v1/namespaces/{namespace}/rayservices/{name}
+```
+
+Deletes the RayService and all managed resources including the RayCluster.
+
+```bash
+curl -X DELETE http://localhost:31888/apis/ray.io/v1/namespaces/default/rayservices/my-rayservice
+```
+
+  </Tab>
+</Tabs>
+
+---
+
+## Query parameter reference
+
+Both `labelSelector` and `fieldSelector` parameters follow standard Kubernetes selector syntax. Values must be URL-encoded when passed as query parameters.
+
+| Operator | Example (unencoded) | URL-encoded |
+|---|---|---|
+| Equality | `env=prod` | `env%3Dprod` |
+| Inequality | `env!=staging` | `env%21%3Dstaging` |
+| Set-based (in) | `env in (prod,staging)` | `env+in+%28prod%2Cstaging%29` |
+| Key exists | `release` | `release` |
+
+**Field selector** supports fields exposed by the Kubernetes API for custom resources, such as `metadata.name` and `metadata.namespace`.
+
+---
+
+## Common response codes
+
+| Code | Meaning |
+|---|---|
+| `200 OK` | Request succeeded. |
+| `201 Created` | Resource was created successfully. |
+| `400 Bad Request` | The request body is malformed or fails validation. |
+| `404 Not Found` | The resource does not exist. |
+| `409 Conflict` | A resource with that name already exists (on create). |
+| `422 Unprocessable Entity` | The resource spec is invalid (e.g. CRD validation failed). |

@@ -1,0 +1,124 @@
+---
+title: "Introduction"
+description: "KubeRay is the official Kubernetes operator for Ray, providing three custom resource definitions to manage distributed Ray workloads at any scale."
+---
+
+KubeRay is an open-source Kubernetes operator that simplifies the deployment and management of [Ray](https://github.com/ray-project/ray) applications on Kubernetes. It provides three custom resource definitions (CRDs) — **RayCluster**, **RayJob**, and **RayService** — that handle the full lifecycle of distributed Ray workloads, from cluster provisioning to zero-downtime upgrades.
+
+## Architecture
+
+KubeRay follows the standard Kubernetes operator pattern. The KubeRay operator runs as a Deployment in your cluster and continuously watches for changes to its custom resources. When you create or update a `RayCluster`, `RayJob`, or `RayService` object, the operator reconciles the desired state by creating and managing the underlying Kubernetes Pods, Services, and Jobs.
+
+```
+┌─────────────────────────────────────────┐
+│            Kubernetes API Server        │
+└──────────────────┬──────────────────────┘
+                   │ watches CRDs
+┌──────────────────▼──────────────────────┐
+│           KubeRay Operator              │
+│  ┌─────────────┐  ┌──────────────────┐  │
+│  │ RayCluster  │  │     RayJob       │  │
+│  │ Controller  │  │   Controller     │  │
+│  └─────────────┘  └──────────────────┘  │
+│  ┌─────────────────────────────────┐    │
+│  │       RayService Controller     │    │
+│  └─────────────────────────────────┘    │
+└──────────────────┬──────────────────────┘
+                   │ manages
+┌──────────────────▼──────────────────────┐
+│         Ray Cluster (Pods)              │
+│  ┌──────────┐  ┌──────────────────────┐ │
+│  │ Head Pod │  │    Worker Pods       │ │
+│  └──────────┘  └──────────────────────┘ │
+└─────────────────────────────────────────┘
+```
+
+The operator installs three CRDs into your cluster:
+
+- `rayclusters.ray.io`
+- `rayjobs.ray.io`
+- `rayservices.ray.io`
+
+## Core CRDs
+
+### RayCluster
+
+`RayCluster` manages the full lifecycle of a Ray cluster on Kubernetes. The operator handles cluster creation and deletion, autoscaling (both through the Ray autoscaler and Kubernetes HPA), and fault tolerance. A `RayCluster` consists of a **head group** (a single head Pod) and one or more **worker groups** (sets of worker Pods).
+
+Use `RayCluster` when you need a persistent Ray cluster that multiple users or jobs can connect to, or when you want direct control over the cluster's lifecycle.
+
+### RayJob
+
+`RayJob` automatically provisions a `RayCluster`, submits a Ray job to it when the cluster is ready, monitors the job to completion, and optionally deletes the cluster afterward. Job submission uses a Kubernetes Job (K8sJobMode) by default, or can be done via an HTTP request (HTTPMode), a sidecar container (SidecarMode), or interactively (InteractiveMode).
+
+Use `RayJob` for batch workloads — distributed training, data processing, or any finite computation — where you want the cluster to be created and torn down automatically with the job.
+
+### RayService
+
+`RayService` combines a `RayCluster` with a [Ray Serve](https://docs.ray.io/en/latest/serve/index.html) deployment graph. It provides zero-downtime upgrades by provisioning a new cluster in the background, waiting for it to become healthy, and then switching traffic over before deleting the old cluster. The upgrade strategy is configurable (`NewCluster`, `NewClusterWithIncrementalUpgrade`, or `None`).
+
+Use `RayService` for long-running online inference or API serving workloads where availability is critical.
+
+## When to use each CRD
+
+| Workload type | Recommended CRD |
+|---|---|
+| Persistent interactive cluster | `RayCluster` |
+| Distributed training or batch jobs | `RayJob` |
+| Online inference / model serving | `RayService` |
+| Multi-tenant shared cluster | `RayCluster` |
+| CI/CD pipeline integration | `RayJob` |
+| Zero-downtime rolling upgrades | `RayService` |
+
+## Prerequisites
+
+Before deploying KubeRay, ensure you have the following:
+
+<AccordionGroup>
+  <Accordion title="Kubernetes cluster (v1.23 or later)">
+    KubeRay requires Kubernetes version 1.23 or later. You can use any conformant Kubernetes distribution, including GKE, EKS, AKS, OpenShift, or a local cluster such as Kind or minikube.
+
+    Verify your cluster version:
+
+    ```bash
+    kubectl version --short
+    ```
+  </Accordion>
+  <Accordion title="kubectl">
+    Install `kubectl` and configure it to point to your cluster. Your `kubectl` version should be within one minor version of your cluster.
+
+    ```bash
+    kubectl cluster-info
+    ```
+  </Accordion>
+  <Accordion title="Helm (v3.x)">
+    The recommended installation method uses Helm 3. Verify you have Helm installed:
+
+    ```bash
+    helm version
+    ```
+  </Accordion>
+</AccordionGroup>
+
+<Note>
+  The KubeRay operator itself requires minimal resources: 100m CPU and 512Mi memory by default. Ensure your nodes have sufficient capacity to run both the operator and your Ray workloads.
+</Note>
+
+## Get started
+
+Choose a quickstart based on your use case:
+
+<CardGroup cols={2}>
+  <Card title="RayCluster quickstart" icon="server" href="/quickstart/raycluster">
+    Deploy a persistent Ray cluster on Kubernetes. Learn how to install the operator with Helm, apply a RayCluster manifest, and access the Ray dashboard.
+  </Card>
+  <Card title="RayJob quickstart" icon="play" href="/quickstart/rayjob">
+    Submit a batch Ray job with automatic cluster provisioning. Learn how shutdownAfterJobFinishes keeps your cluster clean after a job completes.
+  </Card>
+  <Card title="RayService quickstart" icon="globe" href="/quickstart/rayservice">
+    Deploy a Ray Serve application with high availability. Learn how KubeRay performs zero-downtime upgrades when you update your serving config.
+  </Card>
+  <Card title="API reference" icon="code" href="/api/raycluster">
+    Full CRD field reference for RayCluster, RayJob, and RayService.
+  </Card>
+</CardGroup>

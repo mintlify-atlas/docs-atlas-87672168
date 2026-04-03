@@ -1,0 +1,224 @@
+---
+title: "RayCluster quickstart"
+description: "Deploy a Ray cluster on Kubernetes using the KubeRay operator. This guide walks you through installing the operator with Helm, creating a RayCluster, and accessing the Ray dashboard."
+---
+
+A `RayCluster` is the foundational KubeRay resource. It manages the full lifecycle of a Ray cluster on Kubernetes, including the head Pod, worker Pods, autoscaling, and fault tolerance. This quickstart deploys a single-head, single-worker cluster and shows you how to interact with it.
+
+## Prerequisites
+
+- A Kubernetes cluster running version 1.23 or later
+- `kubectl` configured to connect to your cluster
+- Helm 3 installed
+
+<Steps>
+
+<Step title="Install the KubeRay operator">
+
+Add the KubeRay Helm repository and install the operator:
+
+```bash
+helm repo add kuberay https://ray-project.github.io/kuberay-helm/
+helm repo update
+helm install kuberay-operator kuberay/kuberay-operator
+```
+
+This installs the KubeRay operator and its CRDs (`rayclusters.ray.io`, `rayjobs.ray.io`, `rayservices.ray.io`) into the current namespace.
+
+Verify the operator Pod is running:
+
+```bash
+kubectl get pods
+```
+
+You should see output similar to:
+
+```
+NAME                                READY   STATUS    RESTARTS   AGE
+kuberay-operator-6fcbb94f64-mbfnr   1/1     Running   0          17s
+```
+
+</Step>
+
+<Step title="Deploy a RayCluster">
+
+Apply the sample `RayCluster` manifest from the KubeRay repository:
+
+```bash
+kubectl apply -f https://raw.githubusercontent.com/ray-project/kuberay/master/ray-operator/config/samples/ray-cluster.sample.yaml
+```
+
+This manifest creates a cluster named `raycluster-kuberay` with one head Pod and one worker Pod, both running `rayproject/ray:2.52.0`:
+
+```yaml
+apiVersion: ray.io/v1
+kind: RayCluster
+metadata:
+  name: raycluster-kuberay
+spec:
+  rayVersion: '2.52.0'
+  headGroupSpec:
+    rayStartParams: {}
+    template:
+      spec:
+        containers:
+        - name: ray-head
+          image: rayproject/ray:2.52.0
+          resources:
+            limits:
+              cpu: "1"
+              memory: "5Gi"
+            requests:
+              cpu: "1"
+              memory: "5Gi"
+          ports:
+          - containerPort: 6379
+            name: gcs-server
+          - containerPort: 8265
+            name: dashboard
+          - containerPort: 10001
+            name: client
+  workerGroupSpecs:
+  - replicas: 1
+    minReplicas: 1
+    maxReplicas: 5
+    groupName: workergroup
+    rayStartParams: {}
+    template:
+      spec:
+        containers:
+        - name: ray-worker
+          image: rayproject/ray:2.52.0
+          resources:
+            limits:
+              cpu: "1"
+              memory: "1Gi"
+            requests:
+              cpu: "1"
+              memory: "1Gi"
+```
+
+<Note>
+  The `rayVersion` field must match the Ray version used in your container images. KubeRay uses this value to set the correct `ray start` command flags.
+</Note>
+
+</Step>
+
+<Step title="Verify the cluster is ready">
+
+Check that the head Pod and worker Pod are running:
+
+```bash
+kubectl get pods -l ray.io/cluster=raycluster-kuberay
+```
+
+Expected output:
+
+```
+NAME                                          READY   STATUS    RESTARTS   AGE
+raycluster-kuberay-head-xxxxx                 1/1     Running   0          2m
+raycluster-kuberay-worker-workergroup-xxxxx   1/1     Running   0          2m
+```
+
+Check the `RayCluster` resource status:
+
+```bash
+kubectl get raycluster raycluster-kuberay
+```
+
+```
+NAME                 DESIRED WORKERS   AVAILABLE WORKERS   CPUS   MEMORY   GPUS   STATUS   AGE
+raycluster-kuberay   1                 1                   2      6Gi      0               3m
+```
+
+<Tip>
+  The `STATUS` column reflects the `state` field in `.status`. Once all Pods are ready, the cluster transitions to the `ready` state. You can also inspect the `RayClusterProvisioned` and `HeadPodReady` conditions for more detail: `kubectl describe raycluster raycluster-kuberay`.
+</Tip>
+
+</Step>
+
+<Step title="Access the Ray dashboard">
+
+Port-forward the Ray dashboard from the head service to your local machine:
+
+```bash
+kubectl port-forward service/raycluster-kuberay-head-svc 8265:8265
+```
+
+Open your browser and navigate to `http://localhost:8265`. The Ray dashboard shows cluster status, resource utilization, running actors, and job history.
+
+<Note>
+  The head service is created automatically by KubeRay when the `RayCluster` is deployed. Its name follows the pattern `<cluster-name>-head-svc`.
+</Note>
+
+</Step>
+
+<Step title="Connect to the head node">
+
+Open an interactive shell on the head Pod to run Ray code directly:
+
+```bash
+kubectl exec -it $(kubectl get pods -l ray.io/node-type=head -o name) -- bash
+```
+
+Inside the head Pod, verify the cluster is reachable:
+
+```bash
+python -c "import ray; ray.init('auto'); print(ray.cluster_resources())"
+```
+
+You should see the combined CPU and memory resources of both the head and worker nodes.
+
+</Step>
+
+<Step title="Scale worker replicas">
+
+To add more workers, patch the `workerGroupSpecs` replicas:
+
+```bash
+kubectl patch raycluster raycluster-kuberay --type='json' \
+  -p='[{"op": "replace", "path": "/spec/workerGroupSpecs/0/replicas", "value": 3}]'
+```
+
+KubeRay reconciles the change and creates additional worker Pods. You can set `minReplicas` and `maxReplicas` to define the bounds for autoscaling.
+
+</Step>
+
+<Step title="Clean up">
+
+Delete the `RayCluster` when you are finished. The operator removes all head and worker Pods and the associated services:
+
+```bash
+kubectl delete raycluster raycluster-kuberay
+```
+
+To remove the KubeRay operator as well:
+
+```bash
+helm uninstall kuberay-operator
+```
+
+</Step>
+
+</Steps>
+
+## Key spec fields
+
+| Field | Description |
+|---|---|
+| `spec.rayVersion` | Ray version string — must match the image tag used in your containers. |
+| `spec.headGroupSpec` | Pod template for the Ray head node, including `rayStartParams` and resource requests. |
+| `spec.workerGroupSpecs` | List of worker group definitions. Each group has its own `replicas`, `minReplicas`, `maxReplicas`, and Pod template. |
+| `spec.enableInTreeAutoscaling` | Set to `true` to enable the Ray autoscaler sidecar on the head Pod. |
+| `spec.upgradeStrategy.type` | Controls pod recreation on config change: `None` (default) or `Recreate`. |
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="RayJob quickstart" icon="play" href="/quickstart/rayjob">
+    Submit batch jobs that automatically provision and tear down a cluster.
+  </Card>
+  <Card title="RayService quickstart" icon="globe" href="/quickstart/rayservice">
+    Deploy Ray Serve applications with zero-downtime upgrades.
+  </Card>
+</CardGroup>

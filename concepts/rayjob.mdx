@@ -1,0 +1,297 @@
+---
+title: "RayJob"
+description: "Submit Ray jobs to Kubernetes with automatic cluster provisioning, retry logic, and configurable post-completion cleanup."
+---
+
+A `RayJob` submits a Ray job to a Ray cluster and manages the lifecycle of both the job and (optionally) the cluster that runs it. When you create a `RayJob`, KubeRay can provision a dedicated `RayCluster`, submit the job entrypoint, track the job status, and clean up resources once the job completes.
+
+<CardGroup cols={2}>
+  <Card title="RayCluster" icon="server" href="/concepts/raycluster">
+    Understand the cluster resource that RayJob manages.
+  </Card>
+  <Card title="Autoscaling" icon="arrow-up-right-dots" href="/concepts/autoscaling">
+    Scale the provisioned cluster based on job demand.
+  </Card>
+</CardGroup>
+
+## Complete example
+
+```yaml
+apiVersion: ray.io/v1
+kind: RayJob
+metadata:
+  name: my-rayjob
+  namespace: default
+spec:
+  entrypoint: "python /home/ray/samples/sample_code.py"
+  runtimeEnvYAML: |
+    pip:
+      - requests
+    env_vars:
+      MY_ENV: "hello"
+  shutdownAfterJobFinishes: true
+  ttlSecondsAfterFinished: 60
+  submissionMode: K8sJobMode
+  backoffLimit: 2
+  activeDeadlineSeconds: 600
+  rayClusterSpec:
+    rayVersion: "2.47.0"
+    headGroupSpec:
+      rayStartParams:
+        dashboard-host: "0.0.0.0"
+      template:
+        spec:
+          containers:
+            - name: ray-head
+              image: rayproject/ray:2.47.0
+              resources:
+                requests:
+                  cpu: "2"
+                  memory: "4Gi"
+                limits:
+                  cpu: "2"
+                  memory: "4Gi"
+    workerGroupSpecs:
+      - groupName: worker-group
+        replicas: 2
+        minReplicas: 1
+        maxReplicas: 4
+        rayStartParams: {}
+        template:
+          spec:
+            containers:
+              - name: ray-worker
+                image: rayproject/ray:2.47.0
+                resources:
+                  requests:
+                    cpu: "1"
+                    memory: "2Gi"
+                  limits:
+                    cpu: "1"
+                    memory: "2Gi"
+```
+
+## Job lifecycle
+
+A `RayJob` progresses through two parallel status tracks: the **deployment status** (infrastructure) and the **job status** (Ray application).
+
+### Deployment status (`status.jobDeploymentStatus`)
+
+| Status | Meaning |
+|---|---|
+| *(empty)* | The `RayJob` was just created. |
+| `Initializing` | KubeRay is provisioning the `RayCluster`. |
+| `Waiting` | The cluster is provisioned but the job has not been submitted yet. |
+| `Running` | The job has been submitted and is actively running. |
+| `Retrying` | The job failed and `backoffLimit` has not been reached; a new cluster is being provisioned for retry. |
+| `Suspending` | `spec.suspend` was set to `true`; the cluster is being deleted. |
+| `Suspended` | Suspension is complete. |
+| `Complete` | The Ray job reached a terminal state (succeeded, failed, or stopped) and deployment is done. |
+| `Failed` | The job reached `Failed` state and no more retries are available, or a deadline was exceeded. |
+| `ValidationFailed` | The spec failed validation before a cluster was provisioned. |
+
+### Job status (`status.jobStatus`)
+
+| Status | Meaning |
+|---|---|
+| `PENDING` | The job is queued but not yet assigned resources in Ray. |
+| `RUNNING` | The job entrypoint is actively executing. |
+| `SUCCEEDED` | The job completed successfully. |
+| `FAILED` | The job exited with a non-zero status. |
+| `STOPPED` | The job was stopped manually. |
+
+## Cluster provisioning vs. cluster selection
+
+`RayJob` supports two mutually exclusive modes for finding a cluster to run the job.
+
+<Tabs>
+  <Tab title="Embedded cluster (rayClusterSpec)">
+    Provide a `rayClusterSpec` to have KubeRay create a dedicated cluster for the job. The cluster is owned by the `RayJob` and can be deleted automatically after the job finishes.
+
+    ```yaml
+    spec:
+      rayClusterSpec:
+        rayVersion: "2.47.0"
+        headGroupSpec:
+          # ...
+        workerGroupSpecs:
+          # ...
+    ```
+
+    This is the most common mode for batch workloads.
+  </Tab>
+  <Tab title="External cluster (clusterSelector)">
+    Provide a `clusterSelector` map to attach to a pre-existing `RayCluster` matched by labels. When using this mode, you must not set `rayClusterSpec`.
+
+    ```yaml
+    spec:
+      clusterSelector:
+        ray.io/cluster-name: shared-cluster
+    ```
+
+    <Warning>
+      When using `clusterSelector`, KubeRay does not manage the cluster lifecycle. `shutdownAfterJobFinishes` and `ttlSecondsAfterFinished` have no effect.
+    </Warning>
+  </Tab>
+</Tabs>
+
+## Submission modes
+
+`spec.submissionMode` controls how the job entrypoint is submitted to the cluster.
+
+| Mode | Description |
+|---|---|
+| `K8sJobMode` *(default)* | KubeRay creates a Kubernetes `Job` that runs `ray job submit`. |
+| `HTTPMode` | KubeRay sends an HTTP request to the Ray dashboard API to create the job. |
+| `InteractiveMode` | KubeRay provisions the cluster but does not submit a job. You submit the job manually and provide the `jobId` in the status. |
+| `SidecarMode` | KubeRay injects a sidecar container into the head Pod to submit the job. |
+
+## Key spec fields
+
+<AccordionGroup>
+  <Accordion title="entrypoint and runtime environment">
+    `entrypoint` is the command Ray executes as the job driver. `runtimeEnvYAML` is a multi-line YAML string that configures the Ray runtime environment, including pip dependencies, environment variables, and working directories.
+
+    ```yaml
+    entrypoint: "python train.py --epochs 10"
+    runtimeEnvYAML: |
+      pip:
+        - torch==2.3.0
+        - transformers
+      working_dir: /workspace
+      env_vars:
+        HF_TOKEN: "my-token"
+    ```
+
+    You can also reserve resources for the entrypoint driver task:
+
+    ```yaml
+    entrypointNumCpus: 1
+    entrypointNumGpus: 0
+    entrypointResources: '{"custom_resource": 1}'
+    ```
+  </Accordion>
+
+  <Accordion title="backoffLimit and retries">
+    `backoffLimit` sets the number of times KubeRay retries the job after failure. Each retry deletes the existing `RayCluster` and provisions a new one from `rayClusterSpec`. The default is `0` (no retries).
+
+    ```yaml
+    backoffLimit: 3
+    ```
+
+    The `status.failed` counter tracks how many attempts have failed. `status.succeeded` is `1` when the job eventually succeeds.
+
+    <Note>
+      `backoffLimit` applies to the `RayJob` as a whole, not to the individual Ray tasks within the job. Retries at the task level are configured inside your Ray application code.
+    </Note>
+  </Accordion>
+
+  <Accordion title="shutdownAfterJobFinishes and TTL">
+    Set `shutdownAfterJobFinishes: true` to delete the `RayCluster` when the job reaches a terminal state. Pair it with `ttlSecondsAfterFinished` to delay deletion (useful for inspecting logs).
+
+    ```yaml
+    shutdownAfterJobFinishes: true
+    ttlSecondsAfterFinished: 120
+    ```
+
+    `ttlSecondsAfterFinished` requires `shutdownAfterJobFinishes: true`.
+  </Accordion>
+
+  <Accordion title="activeDeadlineSeconds and preRunningDeadlineSeconds">
+    `activeDeadlineSeconds` is an overall wall-clock deadline for the job. If the job is still active after this many seconds from when `StartTime` was recorded, KubeRay marks it `Failed` with reason `DeadlineExceeded`.
+
+    `preRunningDeadlineSeconds` is a more targeted deadline: if the job does not transition to `Running` within this many seconds of initialization, it is marked `Failed` with reason `PreRunningDeadlineExceeded`. This catches jobs stuck in `Initializing` or `Waiting` due to cluster provisioning failures.
+
+    ```yaml
+    activeDeadlineSeconds: 3600
+    preRunningDeadlineSeconds: 300
+    ```
+  </Accordion>
+
+  <Accordion title="submitterPodTemplate">
+    In `K8sJobMode`, KubeRay creates a Kubernetes `Job` to run `ray job submit`. You can customize the submitter Pod — for example, to mount credentials or set a specific image — using `submitterPodTemplate`.
+
+    ```yaml
+    submitterPodTemplate:
+      spec:
+        containers:
+          - name: ray-job-submitter
+            image: rayproject/ray:2.47.0
+            env:
+              - name: RAY_ADDRESS
+                value: "http://my-raycluster-head-svc:8265"
+            volumeMounts:
+              - name: credentials
+                mountPath: /secrets
+        volumes:
+          - name: credentials
+            secret:
+              secretName: my-job-secrets
+    ```
+
+    The `submitterConfig.backoffLimit` field controls how many times the Kubernetes `Job` (not the Ray job) retries on failure:
+
+    ```yaml
+    submitterConfig:
+      backoffLimit: 1
+    ```
+  </Accordion>
+
+  <Accordion title="deletionStrategy">
+    `deletionStrategy` provides fine-grained, rule-based cleanup after the job reaches a terminal state. It supersedes `shutdownAfterJobFinishes`.
+
+    <Warning>
+      `deletionStrategy` requires the `RayJobDeletionPolicy` feature gate to be enabled. Do not combine `deletionStrategy` with `shutdownAfterJobFinishes`.
+    </Warning>
+
+    Use `deletionRules` (the recommended approach) to define rules with conditions and TTLs:
+
+    ```yaml
+    deletionStrategy:
+      deletionRules:
+        - policy: DeleteCluster
+          condition:
+            jobStatus: SUCCEEDED
+            ttlSeconds: 30
+        - policy: DeleteSelf
+          condition:
+            jobStatus: FAILED
+            ttlSeconds: 0
+    ```
+
+    Available policies:
+
+    | Policy | Effect |
+    |---|---|
+    | `DeleteCluster` | Deletes the `RayCluster` resource (and its Pods) but keeps the `RayJob`. |
+    | `DeleteWorkers` | Deletes only worker Pods, leaving the head and the `RayJob`. |
+    | `DeleteSelf` | Deletes the `RayJob` and all associated resources including the cluster. |
+    | `DeleteNone` | Takes no action; resources remain until you delete them manually. |
+  </Accordion>
+</AccordionGroup>
+
+## Suspension
+
+Set `spec.suspend: true` to prevent KubeRay from creating or reconciling the `RayCluster`. If a cluster already exists, it is deleted. Setting `suspend` back to `false` creates a new cluster and resubmits the job.
+
+```yaml
+spec:
+  suspend: true
+```
+
+This is used by Kueue for queue-based scheduling: jobs wait in the queue in a suspended state and are unsuspended when resources are available.
+
+## Status fields
+
+| Field | Description |
+|---|---|
+| `status.jobId` | The Ray job ID, either provided in `spec.jobId` or auto-generated. |
+| `status.rayClusterName` | Name of the `RayCluster` running the job. |
+| `status.dashboardURL` | URL of the Ray dashboard for the provisioned cluster. |
+| `status.jobStatus` | Current Ray job status (`PENDING`, `RUNNING`, `SUCCEEDED`, `FAILED`, `STOPPED`). |
+| `status.jobDeploymentStatus` | Deployment lifecycle status (`Initializing`, `Running`, `Complete`, etc.). |
+| `status.reason` | Reason code when the job is in `Failed` state. |
+| `status.startTime` | Time when `jobDeploymentStatus` first transitioned from empty to `Initializing`. |
+| `status.endTime` | Time when `jobDeploymentStatus` transitioned to `Complete`. |
+| `status.failed` | Number of failed attempts so far. |
+| `status.succeeded` | `1` if the job has succeeded, `0` otherwise. |

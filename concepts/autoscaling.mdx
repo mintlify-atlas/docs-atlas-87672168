@@ -1,0 +1,289 @@
+---
+title: "Autoscaling"
+description: "Automatically scale Ray worker groups up and down based on workload demand using the KubeRay autoscaler integration."
+---
+
+KubeRay integrates with the Ray autoscaler to scale worker Pods in response to actual resource demand. When tasks or actors request more resources than the cluster has available, the autoscaler adds Pods. When Pods are idle for longer than the configured timeout, it removes them.
+
+<Note>
+  Autoscaling in KubeRay operates at the **Ray worker group** level — it adds or removes Pods within the bounds you set on each `WorkerGroupSpec`. It does not replace Kubernetes-native HPA/VPA.
+</Note>
+
+## How it works
+
+The Ray autoscaler runs as a sidecar container in the head Pod when `enableInTreeAutoscaling: true`. It communicates with the Ray GCS to observe pending resource requests and with the KubeRay operator (via Kubernetes API) to request Pod creation or deletion.
+
+The control loop is:
+
+1. A Ray task or actor requests resources (CPU, GPU, or custom) that the cluster cannot satisfy.
+2. The autoscaler asks KubeRay to add Pods from the matching worker group.
+3. KubeRay creates the Pods up to `maxReplicas`.
+4. When a worker Pod has no scheduled tasks or actors for `idleTimeoutSeconds`, the autoscaler asks KubeRay to remove it.
+5. KubeRay deletes the Pod, respecting `minReplicas`.
+
+## Enabling autoscaling
+
+Set `enableInTreeAutoscaling: true` on the `RayCluster` spec and configure `autoscalerOptions`. Also set `minReplicas` and `maxReplicas` on each worker group.
+
+```yaml
+apiVersion: ray.io/v1
+kind: RayCluster
+metadata:
+  name: autoscaling-cluster
+spec:
+  rayVersion: "2.47.0"
+  enableInTreeAutoscaling: true
+  autoscalerOptions:
+    upscalingMode: Default
+    idleTimeoutSeconds: 60
+    version: v2
+  headGroupSpec:
+    rayStartParams:
+      dashboard-host: "0.0.0.0"
+    template:
+      spec:
+        containers:
+          - name: ray-head
+            image: rayproject/ray:2.47.0
+            resources:
+              requests:
+                cpu: "2"
+                memory: "4Gi"
+              limits:
+                cpu: "2"
+                memory: "4Gi"
+  workerGroupSpecs:
+    - groupName: cpu-workers
+      replicas: 1
+      minReplicas: 0
+      maxReplicas: 10
+      rayStartParams: {}
+      template:
+        spec:
+          containers:
+            - name: ray-worker
+              image: rayproject/ray:2.47.0
+              resources:
+                requests:
+                  cpu: "2"
+                  memory: "4Gi"
+                limits:
+                  cpu: "2"
+                  memory: "4Gi"
+```
+
+<Tip>
+  Set `minReplicas: 0` to allow the cluster to scale completely down when idle. Set `minReplicas: 1` or higher to keep warm workers ready for low-latency workloads.
+</Tip>
+
+## autoscalerOptions reference
+
+<AccordionGroup>
+  <Accordion title="upscalingMode">
+    Controls how aggressively the autoscaler adds new worker Pods when resources are needed.
+
+    | Value | Behavior |
+    |---|---|
+    | `Conservative` | The number of pending (not yet scheduled) worker Pods is capped at the current cluster size. Prevents runaway scale-out. |
+    | `Default` | Upscaling is not rate-limited. The autoscaler requests as many Pods as needed immediately. |
+    | `Aggressive` | An alias for `Default`. Upscaling is not rate-limited. |
+
+    ```yaml
+    autoscalerOptions:
+      upscalingMode: Conservative
+    ```
+
+    Choose `Conservative` for workloads where you want to avoid over-provisioning. Choose `Default` or `Aggressive` for latency-sensitive workloads that need to scale quickly.
+  </Accordion>
+
+  <Accordion title="idleTimeoutSeconds">
+    The number of seconds a worker Pod must be idle (no scheduled tasks or actors) before the autoscaler removes it. Defaults to `60`.
+
+    This value applies cluster-wide. Individual worker groups can override it with `WorkerGroupSpec.idleTimeoutSeconds` (v2 autoscaler only).
+
+    ```yaml
+    autoscalerOptions:
+      idleTimeoutSeconds: 120
+    ```
+  </Accordion>
+
+  <Accordion title="version">
+    Selects the autoscaler version.
+
+    | Value | Description |
+    |---|---|
+    | `v1` | Legacy autoscaler. Used by default for Ray < 2.47.0. |
+    | `v2` | Current autoscaler. Used by default for Ray ≥ 2.47.0. Supports per-worker-group `idleTimeoutSeconds`. |
+
+    ```yaml
+    autoscalerOptions:
+      version: v2
+    ```
+
+    If you do not set `version`, the autoscaler version is determined by `rayVersion`:
+    - Ray ≥ 2.47.0 → v2
+    - Ray < 2.47.0 → v1
+
+    <Warning>
+      Explicitly setting `version: v1` on a cluster running Ray ≥ 2.47.0 will use the legacy autoscaler. Set `version: v2` to opt into the newer autoscaler on older Ray versions.
+    </Warning>
+  </Accordion>
+
+  <Accordion title="resources">
+    Specify CPU and memory requests and limits for the autoscaler sidecar container. Defaults are 500m CPU and 512Mi memory.
+
+    ```yaml
+    autoscalerOptions:
+      resources:
+        requests:
+          cpu: "250m"
+          memory: "256Mi"
+        limits:
+          cpu: "500m"
+          memory: "512Mi"
+    ```
+  </Accordion>
+
+  <Accordion title="env and volumeMounts">
+    Pass environment variables and volume mounts to the autoscaler container. This is needed for TLS configuration or custom authentication.
+
+    ```yaml
+    autoscalerOptions:
+      env:
+        - name: RAY_AUTOSCALER_LOG_LEVEL
+          value: "DEBUG"
+      volumeMounts:
+        - name: tls-certs
+          mountPath: /etc/ray/tls
+          readOnly: true
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Autoscaler v1 vs. v2
+
+| Feature | v1 | v2 |
+|---|---|---|
+| Per-worker-group `idleTimeoutSeconds` | No | Yes |
+| Default for Ray ≥ 2.47.0 | No | Yes |
+| Stability | Stable | Stable |
+
+The key practical difference is that v2 allows each worker group to have its own idle timeout via `WorkerGroupSpec.idleTimeoutSeconds`. This is useful when you have mixed worker groups with different expected task durations.
+
+## Worker group min and max replicas
+
+Each `WorkerGroupSpec` has three replica fields that interact with autoscaling:
+
+| Field | Default | Description |
+|---|---|---|
+| `replicas` | `0` | The initial desired replica count when the cluster is created. The autoscaler adjusts this at runtime. |
+| `minReplicas` | `0` | The autoscaler will never scale below this count. |
+| `maxReplicas` | `2147483647` | The autoscaler will never scale above this count. |
+
+```yaml
+workerGroupSpecs:
+  - groupName: gpu-workers
+    replicas: 0
+    minReplicas: 0
+    maxReplicas: 4
+    idleTimeoutSeconds: 300   # Keep GPU workers alive longer
+    template:
+      spec:
+        containers:
+          - name: ray-worker
+            image: rayproject/ray:2.47.0-gpu
+            resources:
+              limits:
+                nvidia.com/gpu: "1"
+```
+
+<Tip>
+  Set `maxReplicas` to a finite value in production to prevent unexpected cost escalation if your workload generates unbounded resource requests.
+</Tip>
+
+## Multiple worker groups
+
+A single `RayCluster` can have multiple worker groups with different hardware profiles. The autoscaler selects the appropriate group based on the resource labels requested by each task or actor.
+
+```yaml
+workerGroupSpecs:
+  - groupName: cpu-workers
+    replicas: 2
+    minReplicas: 1
+    maxReplicas: 20
+    rayStartParams: {}
+    template:
+      spec:
+        containers:
+          - name: ray-worker
+            image: rayproject/ray:2.47.0
+            resources:
+              requests:
+                cpu: "4"
+                memory: "8Gi"
+              limits:
+                cpu: "4"
+                memory: "8Gi"
+
+  - groupName: gpu-workers
+    replicas: 0
+    minReplicas: 0
+    maxReplicas: 4
+    idleTimeoutSeconds: 600
+    rayStartParams: {}
+    template:
+      spec:
+        containers:
+          - name: ray-worker
+            image: rayproject/ray:2.47.0-gpu
+            resources:
+              requests:
+                cpu: "8"
+                memory: "16Gi"
+              limits:
+                cpu: "8"
+                memory: "16Gi"
+                nvidia.com/gpu: "1"
+```
+
+In your Ray code, request GPU resources to route work to the GPU group:
+
+```python
+@ray.remote(num_gpus=1)
+def gpu_task():
+    # This actor will only run on a gpu-workers Pod
+    pass
+```
+
+## Custom resources
+
+You can advertise custom resources (e.g., TPUs, FPGAs) to the autoscaler using `WorkerGroupSpec.resources`. These are Ray-level resource labels, not Kubernetes resource requests.
+
+```yaml
+workerGroupSpecs:
+  - groupName: tpu-workers
+    replicas: 0
+    minReplicas: 0
+    maxReplicas: 2
+    resources:
+      TPU: "4"
+    template:
+      spec:
+        containers:
+          - name: ray-worker
+            image: rayproject/ray:2.47.0-tpu
+```
+
+## Scale-down control with ScaleStrategy
+
+To manually remove specific worker Pods (for example, a Pod in a bad state), add its name to `scaleStrategy.workersToDelete` in the relevant worker group spec. The autoscaler honours this list during its next scale-down pass.
+
+```yaml
+workerGroupSpecs:
+  - groupName: cpu-workers
+    scaleStrategy:
+      workersToDelete:
+        - autoscaling-cluster-cpu-workers-abc123
+```
+
+Remove the Pod name from the list after the Pod has been deleted to avoid re-triggering deletion.

@@ -1,0 +1,216 @@
+---
+title: "RayService API reference"
+description: "Complete API reference for the RayService custom resource definition (CRD) in KubeRay."
+---
+
+`RayService` manages long-running Ray Serve applications on Kubernetes. It provisions a RayCluster, deploys your Serve applications, and exposes them via a Kubernetes service. `RayService` supports zero-downtime upgrades by creating a new cluster and switching traffic when it becomes healthy.
+
+**API group / version:** `ray.io/v1`
+
+## Complete example
+
+```yaml
+apiVersion: ray.io/v1
+kind: RayService
+metadata:
+  name: my-rayservice
+  namespace: default
+spec:
+  serveConfigV2: |
+    applications:
+      - name: my_app
+        import_path: my_module.deployment_graph
+        route_prefix: /
+        runtime_env:
+          working_dir: "https://github.com/my-org/my-repo/archive/main.zip"
+        deployments:
+          - name: MyDeployment
+            num_replicas: 2
+            ray_actor_options:
+              num_cpus: 0.5
+  upgradeStrategy:
+    type: NewCluster
+  rayClusterConfig:
+    rayVersion: "2.46.0"
+    headGroupSpec:
+      rayStartParams:
+        dashboard-host: "0.0.0.0"
+      template:
+        spec:
+          containers:
+            - name: ray-head
+              image: rayproject/ray:2.46.0
+              resources:
+                requests:
+                  cpu: "1"
+                  memory: "2Gi"
+                limits:
+                  cpu: "1"
+                  memory: "2Gi"
+    workerGroupSpecs:
+      - groupName: workers
+        replicas: 2
+        minReplicas: 1
+        maxReplicas: 10
+        rayStartParams: {}
+        template:
+          spec:
+            containers:
+              - name: ray-worker
+                image: rayproject/ray:2.46.0
+                resources:
+                  requests:
+                    cpu: "1"
+                    memory: "2Gi"
+                  limits:
+                    cpu: "1"
+                    memory: "2Gi"
+```
+
+---
+
+## Spec fields
+
+<ParamField path="serveConfigV2" type="string">
+  A multi-line YAML string defining the Ray Serve applications and deployments to deploy. This maps directly to the Serve config V2 format. Each application entry includes the import path, route prefix, runtime environment, and deployment configurations.
+
+  ```yaml
+  serveConfigV2: |
+    applications:
+      - name: my_app
+        import_path: my_module.my_graph
+        route_prefix: /
+        deployments:
+          - name: MyDeployment
+            num_replicas: 2
+  ```
+</ParamField>
+
+<ParamField path="rayClusterConfig" type="RayClusterSpec" required>
+  The RayCluster specification for the cluster that runs the Serve applications. For full field documentation see the [RayCluster API reference](/api/raycluster).
+</ParamField>
+
+<ParamField path="upgradeStrategy" type="RayServiceUpgradeStrategy">
+  Defines how KubeRay upgrades the RayService (e.g. when the cluster spec or serve config changes).
+
+  <Expandable title="properties">
+    <ParamField path="upgradeStrategy.type" type="string">
+      The upgrade strategy type.
+
+      | Value | Description |
+      |---|---|
+      | `NewCluster` | Creates a new upgraded RayCluster. Traffic switches to it when it becomes ready. |
+      | `NewClusterWithIncrementalUpgrade` | Creates a new upgraded cluster and gradually migrates traffic using the Gateway API. Requires the `RayServiceIncrementalUpgrade` feature gate. |
+      | `None` | No new cluster is created during an upgrade. |
+    </ParamField>
+
+    <ParamField path="upgradeStrategy.clusterUpgradeOptions" type="ClusterUpgradeOptions">
+      Options for the `NewClusterWithIncrementalUpgrade` strategy. Requires the `RayServiceIncrementalUpgrade` feature gate.
+
+      <Expandable title="properties">
+        <ParamField path="clusterUpgradeOptions.maxSurgePercent" type="integer">
+          The capacity percentage the upgraded cluster should scale to handle at each interval. Defaults to `100`.
+        </ParamField>
+        <ParamField path="clusterUpgradeOptions.stepSizePercent" type="integer" required>
+          The percentage of traffic to shift to the upgraded cluster at each interval.
+        </ParamField>
+        <ParamField path="clusterUpgradeOptions.intervalSeconds" type="integer" required>
+          Seconds between each traffic migration step.
+        </ParamField>
+        <ParamField path="clusterUpgradeOptions.gatewayClassName" type="string" required>
+          Name of the Gateway API `GatewayClass` installed by the cluster admin.
+        </ParamField>
+      </Expandable>
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField path="serveService" type="Service">
+  Optional Kubernetes Service definition for the Serve traffic service. This service routes to head and worker pods that have a healthy HTTP proxy. Provide a full Kubernetes [`Service`](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.28/#service-v1-core) spec to customize labels, annotations, ports, or service type.
+</ParamField>
+
+<ParamField path="excludeHeadPodFromServeSvc" type="boolean">
+  When `true`, the head pod's `ray.io/serve` label is always set to `false`, preventing the head pod's endpoint from being added to the Serve service. This routes all Serve traffic exclusively through worker pods.
+</ParamField>
+
+<ParamField path="managedBy" type="string">
+  Optional controller identifier. Must be one of:
+  - `ray.io/kuberay-operator` (default)
+  - `kueue.x-k8s.io/multikueue`
+
+  This field is immutable after creation.
+</ParamField>
+
+<ParamField path="rayClusterDeletionDelaySeconds" type="integer">
+  Seconds to wait before deleting old RayClusters after a successful upgrade. Must be ≥ 0. Defaults to `60`.
+</ParamField>
+
+<ParamField path="serviceUnhealthySecondThreshold" type="integer">
+  **Deprecated.** This field is no longer used.
+</ParamField>
+
+<ParamField path="deploymentUnhealthySecondThreshold" type="integer">
+  **Deprecated.** This field is no longer used.
+</ParamField>
+
+---
+
+## Status fields
+
+<ResponseField name="status.serviceStatus" type="string">
+  **Deprecated.** Use `status.conditions` instead. `Running` means the RayService is ready to serve requests; empty string means it is not ready.
+</ResponseField>
+
+<ResponseField name="status.conditions" type="Condition[]">
+  List of Kubernetes-style conditions representing the RayService's current state.
+
+  | Type | Meaning |
+  |---|---|
+  | `Ready` | The service is ready to serve requests and has at least one serve endpoint. |
+  | `UpgradeInProgress` | A zero-downtime upgrade is currently running. |
+  | `RollbackInProgress` | An upgrade rollback is in progress. |
+</ResponseField>
+
+<ResponseField name="status.numServeEndpoints" type="integer">
+  Number of Ray pods actively serving or selected by the Serve service. Pods without a healthy proxy actor are not counted.
+</ResponseField>
+
+<ResponseField name="status.activeServiceStatus" type="RayServiceStatus">
+  Status of the currently active RayCluster serving traffic.
+
+  <Expandable title="properties">
+    <ResponseField name="activeServiceStatus.rayClusterName" type="string">
+      Name of the active RayCluster.
+    </ResponseField>
+    <ResponseField name="activeServiceStatus.rayClusterStatus" type="RayClusterStatus">
+      Embedded status of the active RayCluster. See [RayCluster status fields](/api/raycluster#status-fields).
+    </ResponseField>
+    <ResponseField name="activeServiceStatus.applicationStatuses" type="object">
+      Map of application name → application status. Each entry includes:
+      - `status` — one of `NOT_STARTED`, `DEPLOYING`, `RUNNING`, `DEPLOY_FAILED`, `DELETING`, `UNHEALTHY`
+      - `message` — human-readable status message
+      - `serveDeploymentStatuses` — map of deployment name → deployment status (`UPDATING`, `HEALTHY`, `UNHEALTHY`) with a `message`
+    </ResponseField>
+    <ResponseField name="activeServiceStatus.targetCapacity" type="integer">
+      Target capacity percentage for all Serve replicas across the cluster. Scales `num_replicas`, `min_replicas`, `max_replicas`, and `initial_replicas` for each deployment.
+    </ResponseField>
+    <ResponseField name="activeServiceStatus.trafficRoutedPercent" type="integer">
+      Percentage of traffic currently routed to this cluster's Serve service. Updated during incremental upgrades.
+    </ResponseField>
+    <ResponseField name="activeServiceStatus.lastTrafficMigratedTime" type="string">
+      Timestamp of the last traffic percentage update (RFC 3339).
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="status.pendingServiceStatus" type="RayServiceStatus">
+  Status of the pending RayCluster being prepared during an upgrade. Has the same structure as `activeServiceStatus`. Empty when no upgrade is in progress.
+</ResponseField>
+
+<ResponseField name="status.lastUpdateTime" type="string">
+  Timestamp of the last status update (RFC 3339).
+</ResponseField>
+
+<ResponseField name="status.observedGeneration" type="integer">
+  Most recent resource generation observed by the controller.
+</ResponseField>

@@ -1,0 +1,141 @@
+---
+title: "APIServer overview"
+description: "Overview of the KubeRay APIServer V2: what it is, when to use it, and how it is structured."
+---
+
+The KubeRay APIServer V2 is an HTTP proxy in front of the Kubernetes API server. It exposes Ray custom resources (`RayCluster`, `RayJob`, `RayService`) through a standard RESTful interface that follows Kubernetes API conventions.
+
+<Note>
+  **KubeRay APIServer V1 is deprecated.** V2 is the current supported version. V2 uses the native Kubernetes API interface (`/apis/ray.io/v1/...`) and is compatible with standard Kubernetes clients. V1 used a custom proto-based API (`/apis/v1/...`) and is no longer actively developed. Migrate to V2.
+</Note>
+
+---
+
+## When to use the APIServer
+
+Use KubeRay APIServer V2 if:
+
+- You want to manage Ray resources on Kubernetes via HTTP/REST — for example, from a web UI, an SDK, or a CI/CD pipeline.
+- You need a stable, Kubernetes-native HTTP interface without embedding `kubectl` or the Kubernetes Go client directly.
+- You want to enforce custom middleware (authentication, rate limiting, auditing) by using the APIServer as a Go module to build your own proxy.
+
+If you are already running workloads with `kubectl` or a Kubernetes client library, you may not need the APIServer at all — you can interact with KubeRay CRDs directly.
+
+---
+
+## Architecture
+
+The APIServer is a thin HTTP proxy. Requests are forwarded to the Kubernetes API server after optional middleware processing. Responses are passed back directly — the APIServer does not maintain its own data store.
+
+```
+Client
+  │
+  ▼
+KubeRay APIServer (port 31888 by default)
+  │
+  ▼
+Kubernetes API Server
+  │
+  ▼
+KubeRay Operator (reconciles CRDs)
+```
+
+---
+
+## API structure
+
+The APIServer follows the standard Kubernetes API path format for custom resources:
+
+```
+<baseURL>/apis/<group>/<version>/namespaces/<namespace>/<resourceType>/<resourceName>
+```
+
+For KubeRay resources:
+
+| Segment | Value |
+|---|---|
+| `group` | `ray.io` |
+| `version` | `v1` |
+| `resourceType` | `rayclusters`, `rayjobs`, `rayservices` |
+
+**Example base URL (local port-forward):**
+
+```
+http://localhost:31888
+```
+
+**Full example path:**
+
+```
+http://localhost:31888/apis/ray.io/v1/namespaces/default/rayclusters/my-cluster
+```
+
+---
+
+## Kubernetes API conventions
+
+The APIServer follows standard Kubernetes HTTP conventions:
+
+| Operation | Method | Path |
+|---|---|---|
+| List all resources in a namespace | `GET` | `/apis/ray.io/v1/namespaces/{namespace}/{resourceType}` |
+| Create a resource | `POST` | `/apis/ray.io/v1/namespaces/{namespace}/{resourceType}` |
+| Get a single resource | `GET` | `/apis/ray.io/v1/namespaces/{namespace}/{resourceType}/{name}` |
+| Replace a resource | `PUT` | `/apis/ray.io/v1/namespaces/{namespace}/{resourceType}/{name}` |
+| Partially update a resource | `PATCH` | `/apis/ray.io/v1/namespaces/{namespace}/{resourceType}/{name}` |
+| Delete a resource | `DELETE` | `/apis/ray.io/v1/namespaces/{namespace}/{resourceType}/{name}` |
+
+**Content types:**
+- `application/json` for JSON bodies
+- `application/yaml` for YAML bodies
+- `application/merge-patch+json` for JSON merge patch (PATCH requests)
+
+---
+
+## Label selectors and field selectors
+
+When listing resources, you can filter results using query parameters.
+
+**Label selector** — filter by pod labels:
+
+```bash
+GET /apis/ray.io/v1/namespaces/default/rayclusters?labelSelector=env%3Dprod
+```
+
+URL-decoded: `labelSelector=env=prod`
+
+**Field selector** — filter by resource fields such as `metadata.name`:
+
+```bash
+GET /apis/ray.io/v1/namespaces/default/rayclusters?fieldSelector=metadata.name%3Dmy-cluster
+```
+
+URL-decoded: `fieldSelector=metadata.name=my-cluster`
+
+**Combined selectors** — join with `&`:
+
+```bash
+GET /apis/ray.io/v1/namespaces/default/rayclusters?labelSelector=env%3Dprod&fieldSelector=metadata.name%3Dmy-cluster
+```
+
+---
+
+## Authentication
+
+The APIServer forwards requests to the Kubernetes API server. Authentication is handled by your Kubernetes cluster's normal RBAC policies. The APIServer itself does not implement its own authentication layer unless you add custom middleware.
+
+If you build a custom proxy using the APIServer Go module, you can inject authentication middleware before the request reaches Kubernetes.
+
+---
+
+## Installation
+
+Install the KubeRay operator and APIServer using Helm, then port-forward the APIServer endpoint:
+
+```bash
+kubectl port-forward svc/kuberay-apiserver-service 31888:8888 -n default
+```
+
+After port-forwarding, the APIServer is available at `http://localhost:31888`.
+
+For full installation instructions, see the [KubeRay installation guide](https://github.com/ray-project/kuberay/blob/master/apiserversdk/docs/installation.md).

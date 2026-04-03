@@ -1,0 +1,297 @@
+---
+title: "Security"
+description: "Secure your KubeRay deployment: RayCluster authentication modes, API server security proxy, network policies, and pod security."
+---
+
+This page covers security considerations for KubeRay deployments, including authentication modes for `RayCluster`, securing the KubeRay API server, network-level controls, and pod security contexts.
+
+## RayCluster authentication
+
+KubeRay supports configurable authentication for `RayCluster` resources via the `authOptions` field in the `RayClusterSpec`. When authentication is enabled, Ray clients must present a valid token to connect to the cluster.
+
+### Authentication modes
+
+The `authOptions.mode` field controls the authentication behavior:
+
+| Mode | Description |
+|---|---|
+| `token` (default) | Token-based authentication. KubeRay generates a `Secret` containing an `auth_token` key per cluster, unless `secretName` is set. |
+| `disabled` | Authentication is disabled. Any client can connect to the Ray cluster without credentials. |
+
+<Warning>
+  Disabling authentication (`mode: disabled`) is appropriate only for development environments or clusters that are not reachable from untrusted networks. Do not disable authentication on clusters exposed outside your private network.
+</Warning>
+
+### Token authentication
+
+When `mode: token`, KubeRay automatically creates a `Secret` for the `RayCluster` containing a generated authentication token. The token is injected into Ray head and worker pods as an environment variable.
+
+```yaml
+apiVersion: ray.io/v1
+kind: RayCluster
+metadata:
+  name: my-cluster
+spec:
+  authOptions:
+    mode: token
+  headGroupSpec:
+    # ...
+```
+
+#### Using an existing secret
+
+If you want to manage the token yourself (for example, to share a token across clusters or integrate with an external secret manager), set `secretName` to the name of a pre-existing `Secret`:
+
+```yaml
+spec:
+  authOptions:
+    mode: token
+    secretName: my-ray-auth-secret
+```
+
+The `Secret` must exist in the same namespace as the `RayCluster` and must contain a key named `auth_token`:
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: my-ray-auth-secret
+type: Opaque
+stringData:
+  auth_token: "<your-secure-token-here>"
+```
+
+<Tip>
+  Use a secret manager (such as HashiCorp Vault, AWS Secrets Manager, or the Kubernetes External Secrets Operator) to manage `auth_token` values rather than storing them in plain YAML files.
+</Tip>
+
+### Kubernetes token authentication
+
+KubeRay supports Kubernetes-delegated token authentication via `enableK8sTokenAuth`. When enabled, Ray sets the `RAY_ENABLE_K8S_TOKEN_AUTH` environment variable on all pods, and Ray delegates authentication to the Kubernetes API server using the mounted ServiceAccount token.
+
+```yaml
+spec:
+  authOptions:
+    mode: token
+    enableK8sTokenAuth: true
+```
+
+<Warning>
+  Kubernetes token authentication requires the `ServiceAccount` token mounted to Raylets to be granted the `ray:write` custom RBAC verb. Without this, Ray workers will fail to authenticate.
+
+  Create the required `ClusterRole` and `ClusterRoleBinding`:
+
+  ```yaml
+  apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRole
+  metadata:
+    name: ray-write
+  rules:
+    - apiGroups: ["ray.io"]
+      resources: ["*"]
+      verbs: ["ray:write"]
+  ---
+  apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRoleBinding
+  metadata:
+    name: ray-write-binding
+  roleRef:
+    apiGroup: rbac.authorization.k8s.io
+    kind: ClusterRole
+    name: ray-write
+  subjects:
+    - kind: ServiceAccount
+      name: default
+      namespace: default
+  ```
+</Warning>
+
+<Note>
+  `enableK8sTokenAuth` is intended for standalone `RayCluster` objects. It is currently unsupported for `RayJob` or `RayService` resources.
+</Note>
+
+## API server security proxy
+
+The KubeRay API server exposes HTTP and gRPC endpoints. By default, these endpoints have no authentication. To protect a publicly accessible API server, KubeRay provides a sidecar security proxy architecture.
+
+### How the proxy works
+
+An authorization sidecar container runs alongside the KubeRay API server pod. All inbound traffic passes through the proxy, which validates credentials before forwarding requests to the API server. The sidecar approach is flexible — you can use any reverse proxy implementation that meets your organization's requirements.
+
+KubeRay includes a reference implementation (`kuberay/security-proxy:nightly`) based on shared-token authentication, which you can use for evaluation. For production, consider established solutions such as [oauth2-proxy](https://github.com/oauth2-proxy/oauth2-proxy) or your organization's standard API gateway.
+
+### Configuring the proxy
+
+The proxy is configured in the `kuberay-apiserver` Helm chart's `values.yaml`:
+
+```yaml
+security:
+  proxy:
+    repository: kuberay/security-proxy
+    tag: nightly
+    pullPolicy: IfNotPresent
+  env:
+    HTTP_LOCAL_PORT: 8988
+    GRPC_LOCAL_PORT: 8987
+    SECURITY_TOKEN: "change-this-to-a-strong-secret"
+    SECURITY_PREFIX: "/"
+    ENABLE_GRPC: "true"
+```
+
+<Warning>
+  The reference proxy implementation uses a shared static token (`SECURITY_TOKEN`). This is **not suitable for production**. It is provided as a demonstration only. For production deployments, use a production-grade authentication proxy.
+</Warning>
+
+To deploy the API server without the security proxy (for internal-only deployments), remove the `security` section from the values file entirely.
+
+### Installing the API server with the proxy
+
+```bash
+cd helm-chart
+helm install apiserver kuberay-apiserver
+```
+
+### Making authenticated requests
+
+Without authentication, requests to the API server return `Unauthorized`:
+
+```bash
+curl -X POST 'localhost:31888/apis/v1/namespaces/default/compute_templates' \
+  --header 'Content-Type: application/json' \
+  --data @compute_template.json
+# Response: Unauthorized
+```
+
+With the `Authorization` header set to the configured `SECURITY_TOKEN`:
+
+```bash
+curl -X POST 'localhost:31888/apis/v1/namespaces/default/compute_templates' \
+  --header 'Content-Type: application/json' \
+  --header 'Authorization: <your-security-token>' \
+  --data @compute_template.json
+```
+
+## Network security
+
+### Network policies
+
+By default, KubeRay does not create `NetworkPolicy` resources. In production environments, consider restricting traffic to and from Ray pods using Kubernetes `NetworkPolicy` objects.
+
+An example policy that allows only intra-cluster Ray communication and blocks external ingress:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ray-cluster-policy
+  namespace: default
+spec:
+  podSelector:
+    matchLabels:
+      ray.io/cluster: my-cluster
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              ray.io/cluster: my-cluster
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              ray.io/cluster: my-cluster
+    - ports:
+        - port: 443     # Allow Kubernetes API server access
+        - port: 53      # Allow DNS
+```
+
+<Note>
+  Ray uses several ports for inter-node communication (GCS, object store, dashboard, etc.). Ensure your network policies permit traffic on the ports specified in your Ray configuration before restricting the network.
+</Note>
+
+### Kubernetes proxy mode
+
+For environments where Ray pods cannot be reached directly (for example, clusters where node networking is isolated), you can configure KubeRay to route all communication through the Kubernetes API server proxy:
+
+```yaml
+# In the kuberay-operator Helm values
+useKubernetesProxy: true
+```
+
+## Pod security
+
+### Operator pod security context
+
+The default operator container security context applies a restrictive set of Linux security settings:
+
+```yaml
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+```
+
+These defaults follow the Kubernetes [restricted Pod Security Standard](https://kubernetes.io/docs/concepts/security/pod-security-standards/). Avoid weakening these settings unless your environment specifically requires it.
+
+### Ray pod security contexts
+
+You can set `podSecurityContext` and `securityContext` per pod group in `RayCluster` specs and in the `ray-cluster` Helm chart:
+
+```yaml
+head:
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    fsGroup: 2000
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+        - ALL
+
+worker:
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    fsGroup: 2000
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+        - ALL
+```
+
+<Warning>
+  Some Ray features (such as shared memory for the object store) may require elevated permissions or specific volume mounts. Test security context changes against your Ray workloads before applying them to production.
+</Warning>
+
+## Multi-tenant considerations
+
+When multiple teams share a Kubernetes cluster running KubeRay:
+
+- **Namespace isolation**: Deploy separate KubeRay operators per team namespace using `singleNamespaceInstall: true`. This limits each operator's RBAC permissions to its own namespace.
+- **Resource quotas**: Apply Kubernetes `ResourceQuota` objects to each namespace to prevent any single team from consuming all cluster resources.
+- **Network policies**: Use namespace-scoped `NetworkPolicy` objects to prevent cross-team traffic between Ray pods.
+- **Secret management**: Each `RayCluster` auth secret is namespace-scoped. Teams in separate namespaces cannot access each other's secrets.
+- **Batch scheduling**: Use a scheduler with queue support (YuniKorn or Volcano) to enforce fair resource sharing across teams.
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Operator configuration" icon="sliders" href="/deployment/configuration">
+    Configure feature gates, logging, and RBAC for the operator.
+  </Card>
+  <Card title="Helm chart reference" icon="helm" href="/deployment/helm">
+    Full reference for all kuberay-operator Helm values.
+  </Card>
+  <Card title="Batch scheduling" icon="list-check" href="/ecosystem/batch-scheduling">
+    Integrate Volcano or YuniKorn for queue-based scheduling.
+  </Card>
+  <Card title="Monitoring" icon="chart-line" href="/ecosystem/monitoring">
+    Set up Prometheus metrics and Grafana dashboards.
+  </Card>
+</CardGroup>

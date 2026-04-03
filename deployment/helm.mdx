@@ -1,0 +1,286 @@
+---
+title: "Helm chart reference"
+description: "Reference for all KubeRay Helm charts: kuberay-operator, ray-cluster, and kuberay-apiserver."
+---
+
+KubeRay publishes three Helm charts to the [KubeRay Helm repository](https://ray-project.github.io/kuberay-helm/):
+
+<CardGroup cols={3}>
+  <Card title="kuberay-operator" icon="helm">
+    Installs the KubeRay operator and all CRDs. This is the primary chart you need to run Ray workloads on Kubernetes.
+  </Card>
+  <Card title="ray-cluster" icon="server">
+    Deploys a `RayCluster` custom resource. Use this after installing the operator to stand up a Ray cluster.
+  </Card>
+  <Card title="kuberay-apiserver" icon="code">
+    Deploys the KubeRay HTTP API server, which provides a REST interface for managing Ray resources.
+  </Card>
+</CardGroup>
+
+## Adding the Helm repository
+
+Add the KubeRay chart repository before installing any chart:
+
+```bash
+helm repo add kuberay https://ray-project.github.io/kuberay-helm/
+helm repo update
+```
+
+To list available chart versions:
+
+```bash
+helm search repo kuberay
+```
+
+## kuberay-operator chart
+
+### Basic installation
+
+<CodeGroup>
+
+```bash Install latest stable
+helm install kuberay-operator kuberay/kuberay-operator --version 1.1.0
+```
+
+```bash Install into a namespace
+helm install kuberay-operator kuberay/kuberay-operator \
+  --version 1.1.0 \
+  --namespace kuberay-system \
+  --create-namespace
+```
+
+```bash Override values with --set
+helm install kuberay-operator kuberay/kuberay-operator \
+  --version 1.1.0 \
+  --set replicas=2 \
+  --set image.tag=v1.1.0
+```
+
+```bash Override values with a file
+helm install kuberay-operator kuberay/kuberay-operator \
+  --version 1.1.0 \
+  --values my-values.yaml
+```
+
+</CodeGroup>
+
+### Key values
+
+#### Image settings
+
+| Value | Default | Description |
+|---|---|---|
+| `image.repository` | `quay.io/kuberay/operator` | Container image repository |
+| `image.tag` | `nightly` | Image tag. Pin to a specific version in production. |
+| `image.pullPolicy` | `IfNotPresent` | Kubernetes image pull policy |
+| `imagePullSecrets` | `[]` | List of secrets for pulling from a private registry |
+
+#### Replica and scheduling
+
+| Value | Default | Description |
+|---|---|---|
+| `replicas` | `1` | Number of operator pod replicas |
+| `leaderElectionEnabled` | `true` | Enable leader election for high availability when `replicas > 1` |
+| `nodeSelector` | `{}` | Constrain operator pod scheduling to specific nodes |
+| `affinity` | `{}` | Pod affinity and anti-affinity rules |
+| `tolerations` | `[]` | Pod scheduling tolerations |
+| `priorityClassName` | `""` | Priority class for the operator pod |
+
+#### Service account
+
+| Value | Default | Description |
+|---|---|---|
+| `serviceAccount.create` | `true` | Create a Kubernetes service account for the operator |
+| `serviceAccount.name` | `kuberay-operator` | Name of the service account |
+
+#### Resources
+
+| Value | Default | Description |
+|---|---|---|
+| `resources.limits.cpu` | `100m` | CPU limit for the operator container |
+| `resources.limits.memory` | `512Mi` | Memory limit. For large clusters (500+ Ray pods), increase this. |
+
+#### Logging
+
+| Value | Default | Description |
+|---|---|---|
+| `logging.stdoutEncoder` | `json` | Log format for stdout. Use `json` or `console`. |
+| `logging.fileEncoder` | `json` | Log format for file output. Use `json` or `console`. |
+| `logging.baseDir` | `""` | Directory for log file output. Empty disables file logging. |
+| `logging.fileName` | `""` | Log file name. |
+| `logging.sizeLimit` | `""` | EmptyDir volume size limit for log files. |
+
+#### Batch scheduler
+
+| Value | Default | Description |
+|---|---|---|
+| `batchScheduler.name` | `""` | Custom scheduler to use. Supported values: `volcano`, `yunikorn`, `kai-scheduler`, `scheduler-plugins`. |
+| `batchScheduler.enabled` | `false` | Deprecated. Set `batchScheduler.name` instead. |
+
+<Warning>
+  Do not set both `batchScheduler.enabled` and `batchScheduler.name` at the same time. This will cause an error.
+</Warning>
+
+#### Feature gates
+
+Feature gates control experimental and opt-in functionality. The default configuration is:
+
+```yaml
+featureGates:
+  - name: RayClusterStatusConditions
+    enabled: true
+  - name: RayJobDeletionPolicy
+    enabled: true
+  - name: RayMultiHostIndexing
+    enabled: true
+  - name: RayServiceIncrementalUpgrade
+    enabled: false
+  - name: RayCronJob
+    enabled: false
+```
+
+| Gate | Default | Description |
+|---|---|---|
+| `RayClusterStatusConditions` | `true` | Adds structured `Conditions` to `RayCluster` status |
+| `RayJobDeletionPolicy` | `true` | Enables configurable deletion policies for `RayJob` |
+| `RayMultiHostIndexing` | `true` | Enables multi-host worker group index tracking |
+| `RayServiceIncrementalUpgrade` | `false` | Enables incremental (non-recreate) upgrades for `RayService` |
+| `RayCronJob` | `false` | Enables the `RayCronJob` custom resource |
+
+#### RBAC and namespace scope
+
+| Value | Default | Description |
+|---|---|---|
+| `rbacEnable` | `true` | Create RBAC resources (ClusterRole, RoleBindings, etc.) |
+| `singleNamespaceInstall` | `false` | Restrict to namespace-scoped RBAC instead of cluster-scoped |
+| `crNamespacedRbacEnable` | `true` | Create per-namespace Roles when `singleNamespaceInstall=true` |
+
+#### Metrics
+
+| Value | Default | Description |
+|---|---|---|
+| `metrics.enabled` | `true` | Emit control-plane metrics from the operator |
+| `metrics.serviceMonitor.enabled` | `false` | Create a Prometheus `ServiceMonitor` resource |
+| `metrics.serviceMonitor.interval` | `30s` | Scrape interval for the `ServiceMonitor` |
+| `metrics.serviceMonitor.namespace` | `""` | Namespace for the `ServiceMonitor` (defaults to operator namespace) |
+
+#### Kubernetes API client
+
+| Value | Default | Description |
+|---|---|---|
+| `kubeClient.qps` | `100.0` | Maximum requests per second to the Kubernetes API server |
+| `kubeClient.burst` | `200` | Maximum burst size for API server requests |
+| `reconcileConcurrency` | `1` | Maximum concurrent reconcile loops |
+
+### Example values override file
+
+The following example shows a production-oriented configuration:
+
+```yaml
+# my-operator-values.yaml
+
+replicas: 2
+leaderElectionEnabled: true
+
+image:
+  repository: quay.io/kuberay/operator
+  tag: v1.1.0
+  pullPolicy: IfNotPresent
+
+resources:
+  limits:
+    cpu: 500m
+    memory: 1Gi
+  requests:
+    cpu: 200m
+    memory: 512Mi
+
+logging:
+  stdoutEncoder: json
+  fileEncoder: json
+
+batchScheduler:
+  name: volcano
+
+featureGates:
+  - name: RayClusterStatusConditions
+    enabled: true
+  - name: RayJobDeletionPolicy
+    enabled: true
+  - name: RayMultiHostIndexing
+    enabled: true
+  - name: RayServiceIncrementalUpgrade
+    enabled: true
+  - name: RayCronJob
+    enabled: false
+
+metrics:
+  enabled: true
+  serviceMonitor:
+    enabled: true
+    interval: 30s
+
+kubeClient:
+  qps: 200.0
+  burst: 400
+
+reconcileConcurrency: 4
+```
+
+Apply with:
+
+```bash
+helm install kuberay-operator kuberay/kuberay-operator \
+  --version 1.1.0 \
+  --values my-operator-values.yaml
+```
+
+## ray-cluster chart
+
+The `ray-cluster` chart deploys a `RayCluster` resource. Install the `kuberay-operator` chart first.
+
+```bash
+helm install raycluster kuberay/ray-cluster --version 1.1.0
+```
+
+### Key values
+
+| Value | Default | Description |
+|---|---|---|
+| `image.repository` | `rayproject/ray` | Ray image repository |
+| `image.tag` | `2.52.0` | Ray version to deploy |
+| `head.resources.limits.cpu` | `1` | CPU limit for the head pod |
+| `head.resources.limits.memory` | `5Gi` | Memory limit for the head pod |
+| `worker.replicas` | `1` | Number of default worker replicas |
+| `worker.minReplicas` | `1` | Minimum worker replicas |
+| `worker.maxReplicas` | `5` | Maximum worker replicas |
+| `worker.resources.limits.memory` | `1Gi` | Memory limit per worker pod |
+| `service.type` | `ClusterIP` | Kubernetes service type for the head service |
+
+<Note>
+  Ray pods should be sized to take up entire Kubernetes nodes when possible. Always set CPU and memory limits. For production clusters, allocate at least 8Gi of memory per Ray pod.
+</Note>
+
+## Listing and managing releases
+
+```bash
+# List all installed Helm releases
+helm ls
+
+# Inspect current values for an installed release
+helm get values kuberay-operator
+
+# View all computed values (including defaults)
+helm get values kuberay-operator --all
+```
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Operator configuration" icon="sliders" href="/deployment/configuration">
+    Learn how to configure feature gates, batch schedulers, and logging in depth.
+  </Card>
+  <Card title="Security" icon="shield" href="/deployment/security">
+    Configure authentication for your Ray clusters.
+  </Card>
+</CardGroup>

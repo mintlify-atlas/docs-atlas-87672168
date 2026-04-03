@@ -1,0 +1,368 @@
+---
+title: "Operator configuration"
+description: "Configure the KubeRay operator: feature gates, batch schedulers, logging, leader election, RBAC, and resource limits."
+---
+
+The KubeRay operator exposes a rich set of configuration options through Helm values. This page covers the most important operational settings.
+
+## Feature gates
+
+Feature gates control experimental and opt-in functionality in the operator. Each gate can be independently enabled or disabled.
+
+### Default feature gate configuration
+
+```yaml
+featureGates:
+  - name: RayClusterStatusConditions
+    enabled: true
+  - name: RayJobDeletionPolicy
+    enabled: true
+  - name: RayMultiHostIndexing
+    enabled: true
+  - name: RayServiceIncrementalUpgrade
+    enabled: false
+  - name: RayCronJob
+    enabled: false
+```
+
+### Available feature gates
+
+<AccordionGroup>
+  <Accordion title="RayClusterStatusConditions" defaultOpen={false}>
+    Adds structured `Conditions` entries to the `RayCluster` status. When enabled, you can inspect cluster state using standard Kubernetes condition types:
+
+    - `RayClusterProvisioned` — set to `true` once all Ray pods are ready for the first time
+    - `HeadPodReady` — reflects whether the head pod is ready
+    - `ReplicaFailure` — set when a pod fails to create or delete
+    - `RayClusterSuspending` / `RayClusterSuspended` — set during and after cluster suspension
+
+    **Default**: enabled
+  </Accordion>
+  <Accordion title="RayJobDeletionPolicy" defaultOpen={false}>
+    Enables configurable deletion policies for `RayJob` resources. When enabled, you can control whether the underlying `RayCluster` and/or the `RayJob` CR itself is deleted after job completion.
+
+    **Default**: enabled
+  </Accordion>
+  <Accordion title="RayMultiHostIndexing" defaultOpen={false}>
+    Enables worker group index tracking across multi-host worker groups (where `numOfHosts > 1`). Required for workloads that depend on stable, indexed pod identities across multiple physical hosts.
+
+    **Default**: enabled
+  </Accordion>
+  <Accordion title="RayServiceIncrementalUpgrade" defaultOpen={false}>
+    When enabled, `RayService` upgrades replace pods incrementally rather than recreating the entire cluster. This reduces downtime during service upgrades.
+
+    **Default**: disabled
+  </Accordion>
+  <Accordion title="RayCronJob" defaultOpen={false}>
+    Enables the `RayCronJob` custom resource, which lets you schedule Ray jobs on a cron schedule.
+
+    **Default**: disabled
+  </Accordion>
+</AccordionGroup>
+
+### Enabling a feature gate
+
+To enable or disable a feature gate, override the `featureGates` list in your Helm values:
+
+<CodeGroup>
+
+```bash Using --set
+helm upgrade kuberay-operator kuberay/kuberay-operator \
+  --set "featureGates[0].name=RayClusterStatusConditions" \
+  --set "featureGates[0].enabled=true" \
+  --set "featureGates[4].name=RayCronJob" \
+  --set "featureGates[4].enabled=true"
+```
+
+```yaml Using a values file
+featureGates:
+  - name: RayClusterStatusConditions
+    enabled: true
+  - name: RayJobDeletionPolicy
+    enabled: true
+  - name: RayMultiHostIndexing
+    enabled: true
+  - name: RayServiceIncrementalUpgrade
+    enabled: true
+  - name: RayCronJob
+    enabled: true
+```
+
+</CodeGroup>
+
+## Batch scheduler integration
+
+KubeRay supports plugging in a custom Kubernetes scheduler for Ray workloads. When configured, the operator creates `PodGroup` resources (or equivalent) and annotates Ray pods so the chosen scheduler can perform gang scheduling.
+
+Supported schedulers:
+
+| Scheduler | `batchScheduler.name` value | Notes |
+|---|---|---|
+| [Volcano](https://volcano.sh) | `volcano` | Gang scheduling via `PodGroup` CRD |
+| [Apache YuniKorn](https://yunikorn.apache.org) | `yunikorn` | Queue-based scheduling with gang support |
+| [scheduler-plugins](https://github.com/kubernetes-sigs/scheduler-plugins) | `scheduler-plugins` | Kubernetes SIG scheduler extension |
+| [Kai Scheduler](https://github.com/NVIDIA/KAI-Scheduler) | `kai-scheduler` | NVIDIA GPU-aware scheduler |
+
+### Configuring a batch scheduler
+
+```yaml
+batchScheduler:
+  name: volcano
+```
+
+Apply via Helm:
+
+```bash
+helm upgrade kuberay-operator kuberay/kuberay-operator \
+  --set batchScheduler.name=volcano
+```
+
+<Warning>
+  The chosen scheduler must be installed in your cluster before enabling it in KubeRay. KubeRay does not install the scheduler itself. Do not set both `batchScheduler.enabled=true` and `batchScheduler.name` simultaneously — this will cause an error.
+</Warning>
+
+<Note>
+  `batchScheduler.enabled=true` is a legacy option that enables Volcano. Use `batchScheduler.name=volcano` instead for new installations.
+</Note>
+
+## Logging configuration
+
+The operator writes structured logs to stdout and optionally to a file. Both outputs are independently configurable.
+
+### Log encoder
+
+The `stdoutEncoder` and `fileEncoder` values accept `json` or `console`:
+
+- **`json`** (default): Machine-readable structured JSON. Recommended for production environments with log aggregators (Elasticsearch, Loki, etc.).
+- **`console`**: Human-readable text format. Useful for local development.
+
+```yaml
+logging:
+  stdoutEncoder: json
+  fileEncoder: json
+```
+
+### File logging
+
+File logging is disabled by default. To enable it, set `baseDir` and `fileName`:
+
+```yaml
+logging:
+  stdoutEncoder: json
+  fileEncoder: json
+  baseDir: /var/log/kuberay
+  fileName: operator.log
+  sizeLimit: 500Mi
+```
+
+`sizeLimit` sets the maximum size of the EmptyDir volume used to store the log file. When the limit is reached, the oldest data is evicted.
+
+### Default container environment variables
+
+You can inject environment variables into all Ray containers across all `RayCluster` resources managed by this operator. This is useful for setting Ray feature flags cluster-wide without modifying individual `RayCluster` specs.
+
+Enable the configuration feature, then specify the variables:
+
+```yaml
+configuration:
+  enabled: true
+  defaultContainerEnvs:
+    - name: RAY_enable_open_telemetry
+      value: "true"
+    - name: RAY_metric_cardinality_level
+      value: "recommended"
+```
+
+### Sidecar injection
+
+You can inject sidecar containers into every Ray head or worker pod using the `configuration` block. This is useful for log shipping, metrics export, or security proxies:
+
+```yaml
+configuration:
+  enabled: true
+  headSidecarContainers:
+    - name: fluentbit
+      image: fluent/fluent-bit:1.9
+      volumeMounts:
+        - mountPath: /tmp/ray
+          name: log-volume
+  workerSidecarContainers:
+    - name: fluentbit
+      image: fluent/fluent-bit:1.9
+      volumeMounts:
+        - mountPath: /tmp/ray
+          name: log-volume
+```
+
+<Note>
+  `configuration.enabled` must be set to `true` for `defaultContainerEnvs`, `headSidecarContainers`, and `workerSidecarContainers` to take effect. When enabled, the operator creates a ConfigMap and mounts it to the operator pod, ignoring command-line flags for the covered settings.
+</Note>
+
+## Leader election and high availability
+
+By default, the operator runs a single replica with leader election enabled. To run multiple replicas for high availability:
+
+```yaml
+replicas: 2
+leaderElectionEnabled: true
+```
+
+When `leaderElectionEnabled` is `true`, only one operator pod is active at a time. The others are on standby and take over if the leader fails. Leader election uses a Kubernetes `Lease` object in the operator's namespace.
+
+<Warning>
+  Setting `replicas > 1` with `leaderElectionEnabled: false` will cause multiple operator instances to reconcile resources simultaneously, which leads to undefined behavior. Always enable leader election when running more than one replica.
+</Warning>
+
+## Kubernetes API client tuning
+
+For clusters with many Ray resources, the default API client rate limits may be too conservative:
+
+```yaml
+kubeClient:
+  qps: 100.0    # requests per second
+  burst: 200    # max burst size
+
+reconcileConcurrency: 1  # max parallel reconcile loops
+```
+
+For large clusters (hundreds of Ray pods), consider increasing these values:
+
+```yaml
+kubeClient:
+  qps: 200.0
+  burst: 400
+
+reconcileConcurrency: 4
+```
+
+<Tip>
+  Higher `reconcileConcurrency` improves throughput but increases memory usage. Monitor the operator's memory consumption when tuning this value.
+</Tip>
+
+## RBAC and namespace scope
+
+By default, the operator creates `ClusterRole` and `ClusterRoleBinding` resources and watches Ray resources across all namespaces. For multi-tenant clusters, you can restrict the operator's scope.
+
+### Single-namespace installation
+
+When `singleNamespaceInstall=true`, the operator creates namespace-scoped `Role` and `RoleBinding` resources instead of cluster-scoped ones, and watches only its own namespace (or the namespaces listed in `watchNamespace`):
+
+```yaml
+singleNamespaceInstall: true
+crNamespacedRbacEnable: true
+# watchNamespace:
+#   - team-a
+#   - team-b
+```
+
+<Note>
+  CRDs can only be installed at the cluster scope. `singleNamespaceInstall` does not affect CRD installation.
+</Note>
+
+### Disabling RBAC creation
+
+If your cluster uses a GitOps tool like Argo CD that manages RBAC separately, you can disable operator-managed RBAC:
+
+```yaml
+rbacEnable: false
+```
+
+<Warning>
+  When `rbacEnable=false`, you are responsible for creating all required RBAC resources manually. The operator will fail to function without the correct permissions.
+</Warning>
+
+## Resource limits for the operator
+
+The default resource configuration is suitable for small to medium clusters:
+
+```yaml
+resources:
+  limits:
+    cpu: 100m
+    memory: 512Mi
+```
+
+For large clusters, increase the memory limit. As a rough guide, managing 500 Ray pods requires approximately 500Mi of memory. Monitor actual usage and adjust accordingly:
+
+```yaml
+resources:
+  limits:
+    cpu: 500m
+    memory: 2Gi
+  requests:
+    cpu: 200m
+    memory: 512Mi
+```
+
+## Full example configuration
+
+The following shows a production-ready operator configuration:
+
+```yaml
+replicas: 2
+leaderElectionEnabled: true
+
+image:
+  repository: quay.io/kuberay/operator
+  tag: v1.1.0
+  pullPolicy: IfNotPresent
+
+resources:
+  limits:
+    cpu: 500m
+    memory: 1Gi
+  requests:
+    cpu: 200m
+    memory: 512Mi
+
+logging:
+  stdoutEncoder: json
+  fileEncoder: json
+
+batchScheduler:
+  name: volcano
+
+featureGates:
+  - name: RayClusterStatusConditions
+    enabled: true
+  - name: RayJobDeletionPolicy
+    enabled: true
+  - name: RayMultiHostIndexing
+    enabled: true
+  - name: RayServiceIncrementalUpgrade
+    enabled: true
+  - name: RayCronJob
+    enabled: false
+
+configuration:
+  enabled: true
+  defaultContainerEnvs:
+    - name: RAY_enable_open_telemetry
+      value: "true"
+
+metrics:
+  enabled: true
+  serviceMonitor:
+    enabled: true
+    interval: 30s
+
+kubeClient:
+  qps: 200.0
+  burst: 400
+
+reconcileConcurrency: 4
+
+singleNamespaceInstall: false
+rbacEnable: true
+```
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Security" icon="shield" href="/deployment/security">
+    Configure authentication modes for RayCluster and secure the API server.
+  </Card>
+  <Card title="Helm chart reference" icon="helm" href="/deployment/helm">
+    Full reference for all kuberay-operator Helm values.
+  </Card>
+</CardGroup>

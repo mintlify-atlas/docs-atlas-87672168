@@ -1,0 +1,274 @@
+---
+title: "Monitoring with Prometheus & Grafana"
+description: "Scrape Ray cluster metrics using Prometheus PodMonitors and visualize them with pre-built Grafana dashboards."
+---
+
+Ray exposes metrics in Prometheus format on each pod. KubeRay provides ready-made `PodMonitor` manifests and Grafana dashboards so you can get cluster visibility with minimal configuration.
+
+## How KubeRay exposes metrics
+
+Every Ray pod opens several named ports that Prometheus can scrape:
+
+| Port name | Source | What it contains |
+|-----------|--------|-----------------|
+| `metrics` | Ray head and workers | Core Ray metrics (task throughput, object store, GCS) |
+| `as-metrics` | Ray head only | Autoscaler metrics |
+| `dash-metrics` | Ray head only | Ray Dashboard internal metrics |
+
+The KubeRay operator itself also emits control-plane metrics (reconcile counts, error rates) on port `8080` at the `/metrics` path. These can be scraped via a `ServiceMonitor`.
+
+<Note>
+Ray metrics are emitted at the pod level. If a pod is restarted, its counters reset. Use Prometheus recording rules or Grafana's rate functions to compute rates rather than relying on raw counter values.
+</Note>
+
+## Setting up Prometheus scraping
+
+<Steps>
+  <Step title="Install the Prometheus Operator">
+    The recommended approach is the `kube-prometheus-stack` Helm chart, which bundles Prometheus, Grafana, and the Prometheus Operator together.
+
+    ```bash
+    helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+    helm repo update
+    helm install prometheus prometheus-community/kube-prometheus-stack \
+      --namespace prometheus-system \
+      --create-namespace
+    ```
+
+    Verify all pods are running:
+
+    ```bash
+    kubectl get pods -n prometheus-system
+    ```
+  </Step>
+
+  <Step title="Apply the PodMonitor manifests">
+    KubeRay ships two `PodMonitor` resources in `config/prometheus/podMonitor.yaml`—one for head nodes and one for workers. Apply them to your cluster:
+
+    ```bash
+    kubectl apply -f https://raw.githubusercontent.com/ray-project/kuberay/master/config/prometheus/podMonitor.yaml
+    ```
+
+    The head `PodMonitor` scrapes all three metric ports; the worker `PodMonitor` scrapes the `metrics` port:
+
+    ```yaml
+    # Head node PodMonitor (scrapes metrics, as-metrics, and dash-metrics)
+    apiVersion: monitoring.coreos.com/v1
+    kind: PodMonitor
+    metadata:
+      name: ray-head-monitor
+      namespace: prometheus-system
+      labels:
+        release: prometheus   # must match your Prometheus Helm release name
+    spec:
+      jobLabel: ray-head
+      namespaceSelector:
+        matchNames:
+          - default
+      selector:
+        matchLabels:
+          ray.io/node-type: head
+      podMetricsEndpoints:
+        - port: metrics
+          relabelings:
+            - action: replace
+              sourceLabels:
+                - __meta_kubernetes_pod_label_ray_io_cluster
+              targetLabel: ray_io_cluster
+        - port: as-metrics
+          relabelings:
+            - action: replace
+              sourceLabels:
+                - __meta_kubernetes_pod_label_ray_io_cluster
+              targetLabel: ray_io_cluster
+        - port: dash-metrics
+          relabelings:
+            - action: replace
+              sourceLabels:
+                - __meta_kubernetes_pod_label_ray_io_cluster
+              targetLabel: ray_io_cluster
+    ```
+
+    <Warning>
+    The `release` label on each `PodMonitor` must match the name of your `kube-prometheus-stack` Helm release. If you used a different release name, update the label accordingly.
+    </Warning>
+  </Step>
+
+  <Step title="Enable the operator ServiceMonitor (optional)">
+    The KubeRay operator can expose its own control-plane metrics. Enable the `ServiceMonitor` in the operator Helm chart:
+
+    ```yaml
+    # values.yaml for kuberay-operator
+    metrics:
+      enabled: true
+      serviceMonitor:
+        enabled: true
+        interval: 30s
+        honorLabels: true
+        selector:
+          release: prometheus   # match your Prometheus release name
+    ```
+
+    Apply with:
+
+    ```bash
+    helm upgrade kuberay-operator kuberay/kuberay-operator \
+      --reuse-values \
+      -f values.yaml
+    ```
+  </Step>
+
+  <Step title="Apply Prometheus alerting rules">
+    KubeRay ships example `PrometheusRule` manifests for GCS availability monitoring:
+
+    ```bash
+    kubectl apply -f https://raw.githubusercontent.com/ray-project/kuberay/master/config/prometheus/rules/prometheusRules.yaml
+    ```
+
+    The bundled rules include:
+
+    - **`ray_gcs_availability_30d`** — Recording rule that computes the 30-day GCS update latency percentile (requests under 20 ms).
+    - **`MissingMetricRayGlobalControlStore`** — Critical alert that fires when `ray_gcs_update_resource_usage_time_bucket` is absent for more than 5 minutes.
+  </Step>
+
+  <Step title="Verify metrics in Prometheus">
+    Port-forward the Prometheus UI:
+
+    ```bash
+    kubectl port-forward svc/prometheus-operated -n prometheus-system 9090
+    ```
+
+    Open `http://localhost:9090` and query a Ray metric, for example:
+
+    ```
+    ray_gcs_availability_30d
+    ```
+
+    Navigate to **Status → Targets** to confirm the `ray-head` and `ray-workers` jobs are healthy.
+  </Step>
+</Steps>
+
+## Setting up Grafana dashboards
+
+KubeRay provides several Grafana dashboards in `config/grafana/`. They are sourced from the Ray project and cover a range of workload types.
+
+<AccordionGroup>
+  <Accordion title="Default cluster dashboard">
+    **File:** `default_grafana_dashboard.json`
+
+    Shows overall cluster health: node count, CPU/GPU/memory utilization, object store usage, and task throughput.
+  </Accordion>
+
+  <Accordion title="Ray Serve dashboard">
+    **File:** `serve_grafana_dashboard.json`
+
+    Tracks Ray Serve request rates, error rates, replica counts, and queue lengths per deployment.
+  </Accordion>
+
+  <Accordion title="Ray Serve deployment dashboard">
+    **File:** `serve_deployment_grafana_dashboard.json`
+
+    Provides per-deployment breakdown of latency percentiles and replica scaling events.
+  </Accordion>
+
+  <Accordion title="LLM serving dashboard">
+    **File:** `serve_llm_grafana_dashboard.json`
+
+    Specialized dashboard for LLM inference workloads: token throughput, time-to-first-token, and queue depth.
+  </Accordion>
+
+  <Accordion title="Training dashboard">
+    **File:** `train_grafana_dashboard.json`
+
+    Covers Ray Train workloads: trial throughput, GPU utilization per worker, and checkpoint frequency.
+  </Accordion>
+
+  <Accordion title="Data dashboard">
+    **File:** `data_grafana_dashboard.json`
+
+    Monitors Ray Data pipeline execution: block sizes, execution progress, and spill metrics.
+  </Accordion>
+
+  <Accordion title="KubeRay operator dashboard">
+    **File:** `KubeRay-Operator.json`
+
+    Shows KubeRay operator control-plane metrics: reconcile loop duration, error counts, and resource event rates.
+  </Accordion>
+
+  <Accordion title="KubeRay API server dashboard">
+    **File:** `KubeRay-ApiServer-1650105351221.json`
+
+    Monitors the optional KubeRay API server: request latency, error rates, and active cluster counts.
+  </Accordion>
+</AccordionGroup>
+
+### Importing dashboards
+
+<Tabs>
+  <Tab title="Grafana UI">
+    1. Open the Grafana UI (default: `http://localhost:3000` after port-forwarding).
+    2. Go to **Dashboards → Import**.
+    3. Upload the JSON file from `config/grafana/` in the KubeRay repository.
+    4. Select your Prometheus data source and click **Import**.
+  </Tab>
+  <Tab title="ConfigMap provisioning">
+    Create a `ConfigMap` containing the dashboard JSON and configure Grafana's sidecar to load it automatically:
+
+    ```bash
+    kubectl create configmap ray-grafana-dashboards \
+      --from-file=config/grafana/ \
+      -n prometheus-system
+    kubectl label configmap ray-grafana-dashboards \
+      grafana_dashboard=1 \
+      -n prometheus-system
+    ```
+
+    The `kube-prometheus-stack` Grafana sidecar picks up any `ConfigMap` with the `grafana_dashboard=1` label and provisions the dashboards without a restart.
+  </Tab>
+</Tabs>
+
+## Key metrics to watch
+
+| Metric | Description |
+|--------|-------------|
+| `ray_gcs_update_resource_usage_time_bucket` | GCS resource update latency histogram; used to compute availability |
+| `ray_gcs_availability_30d` | Computed 30-day GCS availability percentage (recording rule) |
+| `ray_node_cpu_utilization` | Per-node CPU utilization |
+| `ray_node_mem_used` | Per-node memory used |
+| `ray_object_store_available_memory` | Available object store capacity |
+| `ray_tasks` | Active, queued, and finished task counts |
+| `ray_serve_num_http_requests_total` | Total HTTP requests handled by Ray Serve |
+| `ray_serve_num_http_error_requests_total` | HTTP error count for Ray Serve |
+| `ray_serve_replica_processing_queries` | In-flight queries per replica |
+
+<Tip>
+Add the `ray_io_cluster` label (injected by the PodMonitor relabeling rules) as a Grafana variable to filter dashboards by individual Ray cluster name.
+</Tip>
+
+## Example: manual Prometheus scrape config
+
+If you are running Prometheus without the Operator (no `PodMonitor` support), you can add a scrape job directly to your `prometheus.yml`:
+
+```yaml
+scrape_configs:
+  - job_name: ray-head
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names: [default]
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_label_ray_io_node_type]
+        action: keep
+        regex: head
+      - source_labels: [__meta_kubernetes_pod_label_ray_io_cluster]
+        target_label: ray_io_cluster
+      - source_labels: [__address__]
+        action: replace
+        regex: (.+):(\d+)
+        replacement: $1:8080
+        target_label: __address__
+```
+
+<Note>
+The default Ray metrics port is `8080`. If you customized it via `--metrics-export-port` in `rayStartParams`, update the port in the scrape config accordingly.
+</Note>

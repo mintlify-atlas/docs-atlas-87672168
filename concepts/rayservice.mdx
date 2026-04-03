@@ -1,0 +1,273 @@
+---
+title: "RayService"
+description: "Deploy and manage Ray Serve applications on Kubernetes with zero-downtime upgrades, high availability, and incremental traffic migration."
+---
+
+A `RayService` combines a `RayCluster` with a Ray Serve configuration into a single managed resource. KubeRay reconciles the cluster, deploys the Serve applications, and exposes them through a Kubernetes Service. When you update the spec, KubeRay can perform a zero-downtime upgrade by spinning up a new cluster before tearing down the old one.
+
+<CardGroup cols={2}>
+  <Card title="RayCluster" icon="server" href="/concepts/raycluster">
+    The underlying cluster resource managed by RayService.
+  </Card>
+  <Card title="Autoscaling" icon="arrow-up-right-dots" href="/concepts/autoscaling">
+    Autoscale the cluster backing your Serve deployment.
+  </Card>
+  <Card title="API Reference" icon="code" href="/api/rayservice">
+    Full field reference for the RayService CRD.
+  </Card>
+  <Card title="Quickstart" icon="play" href="/quickstart/rayservice">
+    Deploy your first RayService in minutes.
+  </Card>
+</CardGroup>
+
+## Two-part architecture
+
+A `RayService` has two logical layers:
+
+1. **RayCluster** — managed by KubeRay from `spec.rayClusterConfig`. The operator creates, updates, and monitors the cluster on your behalf.
+2. **Ray Serve applications** — defined in `spec.serveConfigV2`. Once the cluster is healthy, KubeRay deploys the Serve config to the cluster's head node using the Serve REST API.
+
+The KubeRay operator continuously reconciles both layers. If the Serve applications become unhealthy, the operator re-applies the configuration. If the cluster becomes unhealthy, the operator may trigger an upgrade depending on the configured strategy.
+
+## Complete example
+
+```yaml
+apiVersion: ray.io/v1
+kind: RayService
+metadata:
+  name: my-rayservice
+  namespace: default
+spec:
+  serveConfigV2: |
+    applications:
+      - name: fruit-app
+        import_path: fruit.deployment_graph
+        route_prefix: /fruit
+        runtime_env:
+          working_dir: "https://github.com/ray-project/test_dag/archive/41d09119cbdf8450599f993f51318e9e7c20e1f.zip"
+        deployments:
+          - name: MangoStand
+            num_replicas: 2
+            max_ongoing_requests: 100
+          - name: OrangeStand
+            num_replicas: 1
+  upgradeStrategy:
+    type: NewCluster
+  rayClusterDeletionDelaySeconds: 60
+  rayClusterConfig:
+    rayVersion: "2.47.0"
+    headGroupSpec:
+      rayStartParams:
+        dashboard-host: "0.0.0.0"
+      template:
+        spec:
+          containers:
+            - name: ray-head
+              image: rayproject/ray:2.47.0
+              resources:
+                requests:
+                  cpu: "2"
+                  memory: "4Gi"
+                limits:
+                  cpu: "2"
+                  memory: "4Gi"
+    workerGroupSpecs:
+      - groupName: serve-workers
+        replicas: 2
+        minReplicas: 1
+        maxReplicas: 5
+        rayStartParams: {}
+        template:
+          spec:
+            containers:
+              - name: ray-worker
+                image: rayproject/ray:2.47.0
+                resources:
+                  requests:
+                    cpu: "1"
+                    memory: "2Gi"
+                  limits:
+                    cpu: "1"
+                    memory: "2Gi"
+```
+
+## Serve configuration (`serveConfigV2`)
+
+The `serveConfigV2` field accepts a YAML string that is passed directly to the Ray Serve multi-application API. You define one or more applications, each with a list of deployments, routing prefixes, and runtime environments.
+
+```yaml
+serveConfigV2: |
+  applications:
+    - name: my-app
+      import_path: my_module.app
+      route_prefix: /
+      runtime_env:
+        pip:
+          - transformers==4.40.0
+      deployments:
+        - name: MyDeployment
+          num_replicas: 3
+          ray_actor_options:
+            num_gpus: 1
+```
+
+<Note>
+  `serveConfigV2` uses the Ray Serve V2 schema, which supports multiple applications per cluster. Each application has an independent `route_prefix` and lifecycle.
+</Note>
+
+## Zero-downtime upgrades
+
+When you update `spec.serveConfigV2` or `spec.rayClusterConfig`, KubeRay uses `spec.upgradeStrategy.type` to determine how to apply the change.
+
+<AccordionGroup>
+  <Accordion title="NewCluster (default)">
+    KubeRay provisions a completely new `RayCluster` with the updated spec and deploys the new Serve applications to it. Once the new cluster is healthy and all Serve applications report `RUNNING`, traffic is atomically switched to the new cluster. The old cluster is then deleted after `rayClusterDeletionDelaySeconds` (default: 60 seconds).
+
+    During the upgrade window, both `status.activeServiceStatus` and `status.pendingServiceStatus` are populated. Incoming traffic continues to be served by the active cluster until the pending cluster is ready.
+
+    ```yaml
+    upgradeStrategy:
+      type: NewCluster
+    ```
+  </Accordion>
+
+  <Accordion title="NewClusterWithIncrementalUpgrade">
+    Similar to `NewCluster`, but traffic migrates gradually from the old cluster to the new one using Kubernetes Gateway API weights. This allows you to control the pace of migration.
+
+    The `clusterUpgradeOptions` field configures the migration behavior:
+
+    | Field | Default | Description |
+    |---|---|---|
+    | `maxSurgePercent` | `100` | How much capacity to scale on the new cluster each interval. |
+    | `stepSizePercent` | — | Percentage of traffic to shift per interval. |
+    | `intervalSeconds` | — | Seconds between each traffic shift step. |
+    | `gatewayClassName` | — | Gateway API class installed in your cluster. |
+
+    ```yaml
+    upgradeStrategy:
+      type: NewClusterWithIncrementalUpgrade
+      clusterUpgradeOptions:
+        maxSurgePercent: 50
+        stepSizePercent: 25
+        intervalSeconds: 30
+        gatewayClassName: cilium
+    ```
+
+    <Warning>
+      `NewClusterWithIncrementalUpgrade` requires the `RayServiceIncrementalUpgrade` feature gate to be enabled and a compatible Gateway API controller installed in your cluster.
+    </Warning>
+  </Accordion>
+
+  <Accordion title="None">
+    No new cluster is created on spec changes. Use this to make in-place configuration updates (e.g., updating only `serveConfigV2`) without triggering a full cluster replacement.
+
+    ```yaml
+    upgradeStrategy:
+      type: None
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Service endpoints
+
+KubeRay creates Kubernetes Services to expose the cluster. By default, the `ServeService` selects all Pods (head and workers) that have a healthy Ray Serve HTTP proxy running on port 8000.
+
+```bash
+# List services created by KubeRay for a RayService
+kubectl get services -l ray.io/ray-cluster-name=my-rayservice
+
+# Forward the serve port locally
+kubectl port-forward svc/my-rayservice-serve-svc 8000:8000
+
+# Send a request
+curl http://localhost:8000/fruit
+```
+
+To exclude the head Pod from serving traffic (routing only to workers), set:
+
+```yaml
+spec:
+  excludeHeadPodFromServeSvc: true
+```
+
+You can fully customize the Kubernetes Service definition via `spec.serveService`:
+
+```yaml
+spec:
+  serveService:
+    metadata:
+      annotations:
+        service.beta.kubernetes.io/aws-load-balancer-type: "external"
+    spec:
+      type: LoadBalancer
+```
+
+## Conditions and status
+
+The `status.conditions` array tracks the current state of the `RayService`.
+
+| Condition | Meaning |
+|---|---|
+| `Ready` | The service is accepting traffic. `NumServeEndpoints > 0` and the cluster is healthy. |
+| `UpgradeInProgress` | A zero-downtime upgrade is in progress. Both active and pending clusters exist. |
+| `RollbackInProgress` | An in-progress upgrade is being rolled back to the previous cluster state. |
+
+```bash
+kubectl get rayservice my-rayservice -o jsonpath='{.status.conditions}'
+```
+
+### Active vs. pending cluster status
+
+| Field | Description |
+|---|---|
+| `status.activeServiceStatus.rayClusterName` | Name of the `RayCluster` currently serving traffic. |
+| `status.activeServiceStatus.applicationStatuses` | Per-application status from Ray Serve (`RUNNING`, `DEPLOYING`, `DEPLOY_FAILED`, `UNHEALTHY`). |
+| `status.pendingServiceStatus.rayClusterName` | Name of the new `RayCluster` being prepared during an upgrade. |
+| `status.numServeEndpoints` | Number of healthy Ray Pods currently selected by the Serve service. |
+
+### Application statuses
+
+Each application in `status.activeServiceStatus.applicationStatuses` contains:
+
+- `status` — one of `NOT_STARTED`, `DEPLOYING`, `RUNNING`, `DEPLOY_FAILED`, `DELETING`, `UNHEALTHY`.
+- `message` — a human-readable message when the status is not `RUNNING`.
+- `serveDeploymentStatuses` — per-deployment status (`UPDATING`, `HEALTHY`, `UNHEALTHY`).
+
+## High availability considerations
+
+For production workloads, configure your `RayCluster` with:
+
+- Multiple worker replicas spread across failure domains using Pod anti-affinity.
+- GCS fault tolerance so the cluster can recover from head node restarts without losing Serve state.
+- `minReplicas > 0` to ensure workers are always available for Serve actors.
+
+```yaml
+rayClusterConfig:
+  gcsFaultToleranceOptions:
+    redisAddress: "redis:6379"
+  workerGroupSpecs:
+    - groupName: serve-workers
+      minReplicas: 2
+      maxReplicas: 10
+      template:
+        spec:
+          affinity:
+            podAntiAffinity:
+              preferredDuringSchedulingIgnoredDuringExecution:
+                - weight: 100
+                  podAffinityTerm:
+                    labelSelector:
+                      matchLabels:
+                        ray.io/group: serve-workers
+                    topologyKey: kubernetes.io/hostname
+```
+
+## Rollback
+
+If the pending cluster fails to become healthy during a `NewCluster` upgrade (for example, the new Serve applications fail to deploy), the `RollbackInProgress` condition is set to `true` and KubeRay abandons the pending cluster. The active cluster continues to serve traffic uninterrupted.
+
+You can monitor the rollback by watching the conditions:
+
+```bash
+kubectl get rayservice my-rayservice -w
+```

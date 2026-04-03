@@ -1,0 +1,107 @@
+{
+  "projectType": "infrastructure",
+  "projectName": "KubeRay",
+  "projectDescription": "A Kubernetes operator that simplifies deploying and managing Ray distributed computing applications on Kubernetes clusters.",
+  "theme": "aspen",
+  "primaryColor": "#94cb04",
+  "lightColor": "#545454",
+  "darkColor": null,
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart/raycluster",
+              "quickstart/rayjob",
+              "quickstart/rayservice"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/raycluster",
+              "concepts/rayjob",
+              "concepts/rayservice",
+              "concepts/autoscaling"
+            ]
+          },
+          {
+            "group": "Deployment",
+            "pages": [
+              "deployment/operator-installation",
+              "deployment/helm",
+              "deployment/configuration",
+              "deployment/security"
+            ]
+          },
+          {
+            "group": "Ecosystem & Integrations",
+            "pages": [
+              "ecosystem/overview",
+              "ecosystem/monitoring",
+              "ecosystem/batch-scheduling"
+            ]
+          },
+          {
+            "group": "Kubectl Plugin",
+            "pages": [
+              "kubectl-plugin/overview",
+              "kubectl-plugin/commands"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Custom Resources",
+            "pages": [
+              "api/raycluster",
+              "api/rayjob",
+              "api/rayservice"
+            ]
+          },
+          {
+            "group": "APIServer",
+            "pages": [
+              "api/apiserver-overview",
+              "api/apiserver-endpoints"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "RayCluster CRD with full lifecycle management including autoscaling and fault tolerance",
+    "RayJob CRD for submitting and managing Ray jobs with automatic cluster provisioning",
+    "RayService CRD for serving applications with zero-downtime upgrades and high availability",
+    "Helm chart-based installation for the KubeRay Operator",
+    "Integration with Kubernetes batch schedulers (Volcano, Apache YuniKorn, Kueue)",
+    "Kubectl plugin for simplified Ray on Kubernetes workflows",
+    "REST APIServer for managing KubeRay resources via HTTP",
+    "Prometheus and Grafana monitoring integration",
+    "GCS fault tolerance for RayCluster head node recovery"
+  ],
+  "publicApiSurface": [
+    "RayCluster (ray.io/v1)",
+    "RayJob (ray.io/v1)",
+    "RayService (ray.io/v1)",
+    "RayCronJob (ray.io/v1)",
+    "GET /apis/ray.io/v1/namespaces/{namespace}/rayclusters",
+    "POST /apis/ray.io/v1/namespaces/{namespace}/rayclusters",
+    "GET /apis/ray.io/v1/namespaces/{namespace}/rayjobs",
+    "POST /apis/ray.io/v1/namespaces/{namespace}/rayjobs",
+    "GET /apis/ray.io/v1/namespaces/{namespace}/rayservices",
+    "kubectl ray create cluster",
+    "kubectl ray get cluster",
+    "kubectl ray job submit",
+    "kubectl ray session",
+    "kubectl ray log"
+  ]
+}

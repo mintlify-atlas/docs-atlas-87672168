@@ -1,0 +1,417 @@
+---
+title: "RayCluster API reference"
+description: "Complete API reference for the RayCluster custom resource definition (CRD) in KubeRay."
+---
+
+`RayCluster` is the primary CRD for managing Ray clusters on Kubernetes. The KubeRay operator reconciles `RayCluster` objects to create and maintain head and worker pods.
+
+**API group / version:** `ray.io/v1`
+
+## Complete example
+
+```yaml
+apiVersion: ray.io/v1
+kind: RayCluster
+metadata:
+  name: my-raycluster
+  namespace: default
+spec:
+  rayVersion: "2.52.0"
+  headGroupSpec:
+    rayStartParams:
+      dashboard-host: "0.0.0.0"
+      metrics-export-port: "8080"
+    serviceType: ClusterIP
+    template:
+      spec:
+        containers:
+          - name: ray-head
+            image: rayproject/ray:2.52.0
+            resources:
+              requests:
+                cpu: "1"
+                memory: "2Gi"
+              limits:
+                cpu: "1"
+                memory: "2Gi"
+  workerGroupSpecs:
+    - groupName: default-worker-group
+      replicas: 2
+      minReplicas: 1
+      maxReplicas: 10
+      rayStartParams: {}
+      template:
+        spec:
+          containers:
+            - name: ray-worker
+              image: rayproject/ray:2.52.0
+              resources:
+                requests:
+                  cpu: "1"
+                  memory: "2Gi"
+                limits:
+                  cpu: "1"
+                  memory: "2Gi"
+  enableInTreeAutoscaling: false
+```
+
+---
+
+## Spec fields
+
+<ParamField path="rayVersion" type="string">
+  The Ray version string (e.g. `"2.52.0"`). Used to determine the command for the Kubernetes Job managed by RayJob.
+</ParamField>
+
+<ParamField path="headGroupSpec" type="HeadGroupSpec" required>
+  Specification for the head pod. See [HeadGroupSpec](#headgroupspec) below.
+</ParamField>
+
+<ParamField path="workerGroupSpecs" type="WorkerGroupSpec[]">
+  List of worker group specifications. Each entry defines a distinct group of worker pods. See [WorkerGroupSpec](#workergroupspec) below.
+</ParamField>
+
+<ParamField path="enableInTreeAutoscaling" type="boolean">
+  When `true`, the operator creates in-tree autoscaling configs for the cluster. Requires `autoscalerOptions` to be configured.
+</ParamField>
+
+<ParamField path="autoscalerOptions" type="AutoscalerOptions">
+  Optional configuration for the Ray autoscaler container. See [AutoscalerOptions](#autoscaleroptions) below.
+</ParamField>
+
+<ParamField path="authOptions" type="AuthOptions">
+  Authentication options for the RayCluster. See [AuthOptions](#authoptions) below.
+</ParamField>
+
+<ParamField path="gcsFaultToleranceOptions" type="GcsFaultToleranceOptions">
+  Configuration for enabling GCS fault tolerance (Redis-backed). See [GcsFaultToleranceOptions](#gcsfaulttoleranceoptions) below.
+</ParamField>
+
+<ParamField path="upgradeStrategy" type="RayClusterUpgradeStrategy">
+  Defines the pod replacement strategy used when upgrading the RayCluster.
+
+  <Expandable title="properties">
+    <ParamField path="upgradeStrategy.type" type="string">
+      The strategy type. One of:
+
+      | Value | Behavior |
+      |---|---|
+      | `Recreate` | Deletes all existing pods before creating new ones during an upgrade. |
+      | `None` | No new pods are created while this strategy is active. |
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField path="suspend" type="boolean">
+  When `true`, the RayCluster is suspended: all head and worker pods are deleted. Set to `false` to resume.
+</ParamField>
+
+<ParamField path="managedBy" type="string">
+  Optional controller identifier. Must be one of:
+  - `ray.io/kuberay-operator` (default; reconciled by KubeRay)
+  - `kueue.x-k8s.io/multikueue` (delegated to Kueue)
+
+  This field is immutable after creation.
+</ParamField>
+
+<ParamField path="headServiceAnnotations" type="object">
+  Key-value annotations to apply to the head service created by the operator.
+</ParamField>
+
+---
+
+## HeadGroupSpec
+
+Defines the configuration for the Ray head pod.
+
+<ParamField path="headGroupSpec.template" type="PodTemplateSpec" required>
+  The Kubernetes pod template for the head node. This is a standard Kubernetes [`PodTemplateSpec`](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.28/#podtemplatespec-v1-core), including `spec.containers`, `spec.volumes`, resource requests, and so on.
+</ParamField>
+
+<ParamField path="headGroupSpec.rayStartParams" type="object">
+  Key-value map of arguments passed to `ray start` on the head node. Common keys include:
+  - `dashboard-host`
+  - `object-store-memory`
+  - `metrics-export-port`
+  - `num-cpus`
+</ParamField>
+
+<ParamField path="headGroupSpec.serviceType" type="string">
+  Kubernetes service type for the head service. Workers use this service to connect to the head. Standard Kubernetes service types apply: `ClusterIP`, `NodePort`, `LoadBalancer`.
+</ParamField>
+
+<ParamField path="headGroupSpec.headService" type="Service">
+  Optional override for the Kubernetes Service object created for the head pod. Accepts a full Kubernetes [`Service`](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.28/#service-v1-core) definition.
+</ParamField>
+
+<ParamField path="headGroupSpec.enableIngress" type="boolean">
+  When `true`, the operator creates an Ingress object for the head service.
+</ParamField>
+
+<ParamField path="headGroupSpec.resources" type="object">
+  Key-value map of resource quantities for the head group (e.g. `{"CPU": "4", "memory": "8Gi"}`). These values override the resources passed to `rayStartParams` for the group but do not affect the Kubernetes pod container resource limits.
+</ParamField>
+
+<ParamField path="headGroupSpec.labels" type="object">
+  Key-value map of Ray node labels for the head group. These labels are also added to the head pods and override any `--labels` argument in `rayStartParams`.
+</ParamField>
+
+---
+
+## WorkerGroupSpec
+
+Each entry in `workerGroupSpecs` defines an independent pool of worker pods. You can define multiple groups with different resource profiles.
+
+<ParamField path="workerGroupSpecs[].groupName" type="string" required>
+  Unique name for this worker group. Used to distinguish groups within a cluster.
+</ParamField>
+
+<ParamField path="workerGroupSpecs[].replicas" type="integer">
+  Desired number of worker pods in this group. Defaults to `0`.
+</ParamField>
+
+<ParamField path="workerGroupSpecs[].minReplicas" type="integer">
+  Minimum number of worker pods (used by the autoscaler). Defaults to `0`.
+</ParamField>
+
+<ParamField path="workerGroupSpecs[].maxReplicas" type="integer">
+  Maximum number of worker pods (used by the autoscaler). Defaults to `2147483647` (max int32).
+</ParamField>
+
+<ParamField path="workerGroupSpecs[].idleTimeoutSeconds" type="integer">
+  Number of seconds the v2 autoscaler waits before terminating an idle worker pod of this type. Only applies when the Ray Autoscaler is enabled. Defaults to the value from `AutoscalingConfig` if unset.
+</ParamField>
+
+<ParamField path="workerGroupSpecs[].numOfHosts" type="integer">
+  Number of hosts to create per replica. Used for multi-host worker groups. Defaults to `1`.
+</ParamField>
+
+<ParamField path="workerGroupSpecs[].template" type="PodTemplateSpec" required>
+  Standard Kubernetes pod template for worker pods in this group.
+</ParamField>
+
+<ParamField path="workerGroupSpecs[].rayStartParams" type="object">
+  Key-value map of arguments passed to `ray start` on each worker node in this group.
+</ParamField>
+
+<ParamField path="workerGroupSpecs[].resources" type="object">
+  Key-value map of resource quantities for this worker group. Overrides resources passed to `rayStartParams` but does not affect Kubernetes pod container resource limits.
+</ParamField>
+
+<ParamField path="workerGroupSpecs[].labels" type="object">
+  Key-value map of Ray node labels for this worker group. Also added to the pods and override any `--labels` argument in `rayStartParams`.
+</ParamField>
+
+<ParamField path="workerGroupSpecs[].scaleStrategy" type="ScaleStrategy">
+  Defines which specific pods to remove during scale-down.
+
+  <Expandable title="properties">
+    <ParamField path="scaleStrategy.workersToDelete" type="string[]">
+      List of pod names to delete during scale-down.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField path="workerGroupSpecs[].suspend" type="boolean">
+  When `true`, all pods in this worker group are deleted. This is an internal field used by `RayJob` `DeletionStrategy`; it is not intended for direct user configuration.
+</ParamField>
+
+---
+
+## AutoscalerOptions
+
+Optional configuration for the Ray autoscaler sidecar container. Only relevant when `enableInTreeAutoscaling` is `true`.
+
+<ParamField path="autoscalerOptions.resources" type="ResourceRequirements">
+  Resource requests and limits for the autoscaler container. Defaults: `500m` CPU, `512Mi` memory (both request and limit).
+</ParamField>
+
+<ParamField path="autoscalerOptions.image" type="string">
+  Overrides the autoscaler container image. Intended for testing and development only.
+</ParamField>
+
+<ParamField path="autoscalerOptions.imagePullPolicy" type="string">
+  Overrides the autoscaler container image pull policy. Standard Kubernetes values: `Always`, `IfNotPresent`, `Never`.
+</ParamField>
+
+<ParamField path="autoscalerOptions.securityContext" type="SecurityContext">
+  Security options for the autoscaler container. Fields here override equivalent fields on `PodSecurityContext`.
+</ParamField>
+
+<ParamField path="autoscalerOptions.idleTimeoutSeconds" type="integer">
+  Seconds to wait before scaling down a worker pod that is not using Ray resources. Defaults to `60`. This value is read by the Ray autoscaler, not KubeRay.
+</ParamField>
+
+<ParamField path="autoscalerOptions.upscalingMode" type="string">
+  Rate-limiting mode for upscaling. Read by the Ray autoscaler, not KubeRay.
+
+  | Value | Behavior |
+  |---|---|
+  | `Conservative` | Rate-limited; pending worker pods ≤ current cluster size. |
+  | `Default` | No rate limit on upscaling. |
+  | `Aggressive` | Alias for `Default`; no rate limit on upscaling. |
+</ParamField>
+
+<ParamField path="autoscalerOptions.version" type="string">
+  Explicit autoscaler version to use. If unset, the Ray version determines which autoscaler version is used (v2 for Ray ≥ 2.47.0, v1 otherwise).
+
+  | Value | Description |
+  |---|---|
+  | `v1` | Use autoscaler v1 explicitly. |
+  | `v2` | Use autoscaler v2 explicitly. |
+</ParamField>
+
+<ParamField path="autoscalerOptions.env" type="EnvVar[]">
+  List of environment variables to inject into the autoscaler container.
+</ParamField>
+
+<ParamField path="autoscalerOptions.envFrom" type="EnvFromSource[]">
+  List of sources (e.g. ConfigMaps, Secrets) from which to populate environment variables in the autoscaler container.
+</ParamField>
+
+<ParamField path="autoscalerOptions.volumeMounts" type="VolumeMount[]">
+  List of volume mounts for the autoscaler container. Required to enable TLS for the autoscaler.
+</ParamField>
+
+---
+
+## AuthOptions
+
+Authentication options for the RayCluster.
+
+<Warning>
+  `enableK8sTokenAuth` is intended for standalone `RayCluster` objects only and is currently unsupported for `RayJob` or `RayService` resources.
+</Warning>
+
+<ParamField path="authOptions.mode" type="string">
+  Authentication mode. Defaults to `token`.
+
+  | Value | Description |
+  |---|---|
+  | `disabled` | Authentication is disabled. |
+  | `token` | Token-based authentication is enabled. |
+</ParamField>
+
+<ParamField path="authOptions.enableK8sTokenAuth" type="boolean">
+  When `true`, sets `RAY_ENABLE_K8S_TOKEN_AUTH=true` on all Ray pods and delegates authentication to the Kubernetes API server. The ServiceAccount token mounted to Raylets must be granted the `ray:write` custom verb via RBAC.
+</ParamField>
+
+<ParamField path="authOptions.secretName" type="string">
+  Name of a Kubernetes Secret containing the authentication token. When set, KubeRay skips generating a per-cluster Secret. The Secret must contain a `auth_token` data key.
+</ParamField>
+
+---
+
+## GcsFaultToleranceOptions
+
+Configuration for GCS (Global Control Store) fault tolerance backed by an external Redis instance.
+
+<ParamField path="gcsFaultToleranceOptions.redisAddress" type="string" required>
+  Address of the Redis server (e.g. `redis:6379`).
+</ParamField>
+
+<ParamField path="gcsFaultToleranceOptions.externalStorageNamespace" type="string">
+  Namespace prefix for keys written to Redis. Useful for sharing a Redis instance across multiple clusters.
+</ParamField>
+
+<ParamField path="gcsFaultToleranceOptions.redisUsername" type="RedisCredential">
+  Redis username, either as a plain value or a reference to an environment variable source.
+
+  <Expandable title="properties">
+    <ParamField path="redisUsername.value" type="string">
+      Plain-text username value.
+    </ParamField>
+    <ParamField path="redisUsername.valueFrom" type="EnvVarSource">
+      Reference to a Kubernetes Secret or ConfigMap key that contains the username.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField path="gcsFaultToleranceOptions.redisPassword" type="RedisCredential">
+  Redis password, either as a plain value or a reference to an environment variable source. Same structure as `redisUsername`.
+</ParamField>
+
+---
+
+## Status fields
+
+The operator writes observed state into `status`. These fields are read-only.
+
+<ResponseField name="status.state" type="string">
+  **Deprecated.** Overall cluster state. Use `status.conditions` instead. Possible values: `ready`, `suspended`.
+</ResponseField>
+
+<ResponseField name="status.conditions" type="Condition[]">
+  List of Kubernetes-style conditions representing the cluster's current state.
+
+  | Type | Meaning |
+  |---|---|
+  | `RayClusterProvisioned` | All Ray pods were ready for the first time. This condition does not change after it is first set to `true`. |
+  | `HeadPodReady` | The head pod is ready to accept requests. |
+  | `ReplicaFailure` | One or more pods failed to be created or deleted. |
+  | `RayClusterSuspending` | The cluster is in the process of suspending (`.spec.suspend` was set to `true`). |
+  | `RayClusterSuspended` | All pods have been deleted and the cluster is fully suspended. |
+</ResponseField>
+
+<ResponseField name="status.head" type="object">
+  Information about the head pod.
+
+  <Expandable title="properties">
+    <ResponseField name="head.podIP" type="string">IP address of the head pod.</ResponseField>
+    <ResponseField name="head.serviceIP" type="string">IP address of the head service.</ResponseField>
+    <ResponseField name="head.podName" type="string">Name of the head pod.</ResponseField>
+    <ResponseField name="head.serviceName" type="string">Name of the head service.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="status.endpoints" type="object">
+  Map of named service endpoints exposed by the cluster (e.g. `dashboard`, `redis`).
+</ResponseField>
+
+<ResponseField name="status.desiredWorkerReplicas" type="integer">
+  Total desired worker pod count across all worker groups, calculated as `sum(replicas * numOfHosts)` per group.
+</ResponseField>
+
+<ResponseField name="status.readyWorkerReplicas" type="integer">
+  Number of worker pods currently in the `Ready` state.
+</ResponseField>
+
+<ResponseField name="status.availableWorkerReplicas" type="integer">
+  Number of worker pods currently running (available).
+</ResponseField>
+
+<ResponseField name="status.minWorkerReplicas" type="integer">
+  Minimum total worker pod count across all groups: `sum(minReplicas * numOfHosts)`.
+</ResponseField>
+
+<ResponseField name="status.maxWorkerReplicas" type="integer">
+  Maximum total worker pod count across all groups: `sum(maxReplicas * numOfHosts)`.
+</ResponseField>
+
+<ResponseField name="status.desiredCPU" type="string">
+  Total desired CPU across all pods in the cluster (as a Kubernetes quantity, e.g. `"4"`).
+</ResponseField>
+
+<ResponseField name="status.desiredMemory" type="string">
+  Total desired memory across all pods (e.g. `"8Gi"`).
+</ResponseField>
+
+<ResponseField name="status.desiredGPU" type="string">
+  Total desired GPU across all pods.
+</ResponseField>
+
+<ResponseField name="status.desiredTPU" type="string">
+  Total desired TPU across all pods.
+</ResponseField>
+
+<ResponseField name="status.lastUpdateTime" type="string">
+  Timestamp of the last status update (RFC 3339).
+</ResponseField>
+
+<ResponseField name="status.reason" type="string">
+  Human-readable explanation of the current state.
+</ResponseField>
+
+<ResponseField name="status.observedGeneration" type="integer">
+  Most recent resource generation observed by the controller.
+</ResponseField>

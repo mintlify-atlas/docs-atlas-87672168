@@ -1,0 +1,183 @@
+---
+title: "RayCronJob"
+description: "Schedule Ray jobs on a cron schedule using the RayCronJob custom resource (requires the RayCronJob feature gate to be enabled)."
+---
+
+`RayCronJob` is a Kubernetes custom resource that schedules Ray jobs on a cron schedule. It wraps a `RayJob` spec and triggers a new `RayJob` at each scheduled interval, similar to how a Kubernetes `CronJob` wraps a `Job`.
+
+<Note>
+  `RayCronJob` is an experimental feature controlled by the `RayCronJob` feature gate. This gate is **disabled by default**. Enable it in your operator Helm values before creating `RayCronJob` resources.
+</Note>
+
+## Enabling RayCronJob
+
+Enable the feature gate when installing or upgrading the KubeRay operator:
+
+```bash
+helm upgrade kuberay-operator kuberay/kuberay-operator \
+  --set "featureGates[4].name=RayCronJob" \
+  --set "featureGates[4].enabled=true"
+```
+
+Or in a values file:
+
+```yaml
+featureGates:
+  - name: RayClusterStatusConditions
+    enabled: true
+  - name: RayJobDeletionPolicy
+    enabled: true
+  - name: RayMultiHostIndexing
+    enabled: true
+  - name: RayServiceIncrementalUpgrade
+    enabled: false
+  - name: RayCronJob
+    enabled: true
+```
+
+## API group / version
+
+`ray.io/v1` — resource type: `raycronjobs`
+
+## Complete example
+
+The following `RayCronJob` runs a counter script every minute. Each trigger creates a new `RayJob` (and its `RayCluster`) that is cleaned up when the job finishes.
+
+```yaml
+apiVersion: ray.io/v1
+kind: RayCronJob
+metadata:
+  name: raycronjob-sample
+  namespace: default
+spec:
+  # Standard cron expression: run every minute
+  schedule: "*/1 * * * *"
+
+  # suspend: true will pause the schedule without deleting the resource
+  suspend: false
+
+  # jobTemplate is a full RayJobSpec
+  jobTemplate:
+    entrypoint: python -c "import ray; ray.init(); print('Hello from RayCronJob')"
+    shutdownAfterJobFinishes: true
+    ttlSecondsAfterFinished: 30
+    rayClusterSpec:
+      rayVersion: '2.52.0'
+      headGroupSpec:
+        rayStartParams: {}
+        template:
+          spec:
+            containers:
+            - name: ray-head
+              image: rayproject/ray:2.52.0
+              resources:
+                limits:
+                  cpu: "1"
+                  memory: "2Gi"
+                requests:
+                  cpu: "500m"
+                  memory: "1Gi"
+      workerGroupSpecs:
+      - replicas: 1
+        minReplicas: 0
+        maxReplicas: 3
+        groupName: small-group
+        rayStartParams: {}
+        template:
+          spec:
+            containers:
+            - name: ray-worker
+              image: rayproject/ray:2.52.0
+              resources:
+                limits:
+                  cpu: "1"
+                  memory: "2Gi"
+                requests:
+                  cpu: "200m"
+                  memory: "1Gi"
+```
+
+Apply it:
+
+```bash
+kubectl apply -f raycronjob-sample.yaml
+```
+
+## Spec fields
+
+<ParamField path="schedule" type="string" required>
+  A standard cron expression defining when to create new `RayJob` instances. For example:
+
+  | Expression | Meaning |
+  |---|---|
+  | `"*/5 * * * *"` | Every 5 minutes |
+  | `"0 * * * *"` | Every hour |
+  | `"0 0 * * *"` | Daily at midnight |
+  | `"0 0 * * 1"` | Every Monday at midnight |
+</ParamField>
+
+<ParamField path="jobTemplate" type="RayJobSpec" required>
+  A full `RayJobSpec` describing the Ray job to run on each schedule trigger. This is identical to the `spec` of a `RayJob` resource. See the [RayJob API reference](/api/rayjob) for all available fields.
+
+  Key fields within `jobTemplate`:
+  - `entrypoint` — the command to run
+  - `shutdownAfterJobFinishes` — whether to delete the cluster after the job completes
+  - `ttlSecondsAfterFinished` — grace period before cluster deletion
+  - `rayClusterSpec` — the cluster spec for each job run
+</ParamField>
+
+<ParamField path="suspend" type="boolean">
+  When `true`, the controller stops creating new `RayJob` instances on the schedule. Existing in-progress jobs are not affected. Set to `false` to resume scheduling.
+
+  Default: `false`
+</ParamField>
+
+## Status fields
+
+<ResponseField name="lastScheduleTime" type="string (RFC3339 timestamp)">
+  The timestamp of the most recent successful schedule trigger. Used by the controller to determine when to fire the next trigger.
+</ResponseField>
+
+## Monitoring the schedule
+
+Check the `RayCronJob` status to see when it last ran:
+
+```bash
+kubectl get raycronjob raycronjob-sample
+```
+
+```
+NAME                 SCHEDULE      LAST SCHEDULE   AGE   SUSPEND
+raycronjob-sample    */1 * * * *   30s             5m    false
+```
+
+List `RayJob` resources created by the cron job (they share the `raycronjob-sample` name prefix):
+
+```bash
+kubectl get rayjob -l ray.io/cron-job-name=raycronjob-sample
+```
+
+## Suspending and resuming
+
+To pause the schedule without deleting the `RayCronJob`:
+
+```bash
+kubectl patch raycronjob raycronjob-sample --type='merge' -p '{"spec":{"suspend":true}}'
+```
+
+To resume:
+
+```bash
+kubectl patch raycronjob raycronjob-sample --type='merge' -p '{"spec":{"suspend":false}}'
+```
+
+## Related resources
+
+<CardGroup cols={2}>
+  <Card title="RayJob" icon="bolt" href="/concepts/rayjob">
+    The resource that RayCronJob creates on each scheduled trigger.
+  </Card>
+  <Card title="Operator configuration" icon="gear" href="/deployment/configuration">
+    Enable the RayCronJob feature gate in the operator Helm values.
+  </Card>
+</CardGroup>

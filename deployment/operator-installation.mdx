@@ -1,0 +1,230 @@
+---
+title: "Installing the KubeRay operator"
+description: "Install the KubeRay operator on your Kubernetes cluster using Helm or Kustomize."
+---
+
+The KubeRay operator manages the full lifecycle of Ray clusters, jobs, and services on Kubernetes. It installs three custom resource definitions (CRDs) — `RayCluster`, `RayJob`, and `RayService` — and a controller that reconciles them.
+
+## Prerequisites
+
+Before installing the KubeRay operator, make sure you have:
+
+- A Kubernetes cluster at version **1.23 or later**
+- `kubectl` configured to communicate with your cluster
+- [Helm](https://helm.sh) v3 or later (for the Helm installation method)
+
+<Tip>
+  To check your Kubernetes server version, run `kubectl version --short`. To check your Helm version, run `helm version`.
+</Tip>
+
+## Installation
+
+<Tabs>
+  <Tab title="Helm (recommended)">
+    Helm is the recommended way to install the KubeRay operator. It installs both the CRDs and the operator in a single command and makes it easy to configure and upgrade.
+
+    <Steps>
+      <Step title="Add the KubeRay Helm repository">
+        ```bash
+        helm repo add kuberay https://ray-project.github.io/kuberay-helm/
+        helm repo update
+        ```
+      </Step>
+      <Step title="Install the operator">
+        Install both the CRDs and the KubeRay operator with the following command:
+
+        ```bash
+        helm install kuberay-operator kuberay/kuberay-operator --version 1.1.0
+        ```
+
+        To install into a specific namespace, add `--namespace <namespace> --create-namespace`:
+
+        ```bash
+        helm install kuberay-operator kuberay/kuberay-operator \
+          --version 1.1.0 \
+          --namespace kuberay-system \
+          --create-namespace
+        ```
+      </Step>
+      <Step title="Verify the installation">
+        Check that the operator pod is running:
+
+        ```bash
+        kubectl get pods
+        ```
+
+        Expected output:
+
+        ```
+        NAME                                READY   STATUS    RESTARTS   AGE
+        kuberay-operator-6fcbb94f64-mbfnr   1/1     Running   0          17s
+        ```
+
+        Verify the CRDs were installed:
+
+        ```bash
+        kubectl get crds | grep ray
+        ```
+
+        Expected output:
+
+        ```
+        rayclusters.ray.io
+        rayjobs.ray.io
+        rayservices.ray.io
+        raycronjobs.ray.io
+        ```
+      </Step>
+    </Steps>
+
+    ### Install without CRDs
+
+    In some clusters, CRD installation requires elevated permissions separate from operator installation. You can split these steps:
+
+    ```bash
+    # Step 1: Install CRDs only (requires cluster-admin)
+    kubectl create -k "github.com/ray-project/kuberay/ray-operator/config/crd?ref=v1.1.0&timeout=90s"
+
+    # Step 2: Install the operator without CRDs
+    helm install kuberay-operator kuberay/kuberay-operator \
+      --version 1.1.0 \
+      --skip-crds
+    ```
+  </Tab>
+  <Tab title="Kustomize">
+    Kustomize lets you install directly from the KubeRay GitHub repository without a local clone.
+
+    <Steps>
+      <Step title="Install CRDs and the operator">
+        Run the following command to install both the CRDs and the operator using the stable v1.1.0 release:
+
+        ```bash
+        kubectl create -k "github.com/ray-project/kuberay/ray-operator/config/default?ref=v1.1.0&timeout=90s"
+        ```
+
+        To install the nightly (unreleased) version instead:
+
+        ```bash
+        kubectl create -k "github.com/ray-project/kuberay/ray-operator/config/default?ref=master&timeout=90s"
+        ```
+      </Step>
+      <Step title="Verify the installation">
+        Check that the operator pod is running:
+
+        ```bash
+        kubectl get pods -n ray-system
+        ```
+
+        Verify the CRDs were installed:
+
+        ```bash
+        kubectl get crds | grep ray
+        ```
+      </Step>
+    </Steps>
+
+    <Note>
+      The Kustomize method installs the operator into the `ray-system` namespace by default. Use the Helm method if you need more control over naming and namespace placement.
+    </Note>
+  </Tab>
+</Tabs>
+
+## Upgrading the operator
+
+To upgrade an existing Helm installation to a new version:
+
+```bash
+helm repo update
+helm upgrade kuberay-operator kuberay/kuberay-operator --version <new-version>
+```
+
+<Warning>
+  Review the [KubeRay release notes](https://github.com/ray-project/kuberay/releases) before upgrading. Some versions include CRD schema changes that require attention. CRDs are not automatically upgraded by `helm upgrade` — apply them separately if needed.
+</Warning>
+
+To upgrade CRDs manually before upgrading the operator:
+
+```bash
+kubectl replace -k "github.com/ray-project/kuberay/ray-operator/config/crd?ref=<new-version>&timeout=90s"
+```
+
+## Uninstalling
+
+To remove the KubeRay operator and its resources:
+
+```bash
+helm uninstall kuberay-operator
+```
+
+<Warning>
+  Uninstalling the operator does not automatically delete existing `RayCluster`, `RayJob`, or `RayService` resources. Delete those resources before uninstalling the operator to avoid orphaned pods, or delete them afterward by removing the CRDs:
+
+  ```bash
+  kubectl delete crds rayclusters.ray.io rayjobs.ray.io rayservices.ray.io raycronjobs.ray.io
+  ```
+
+  Deleting a CRD removes all custom resources of that type immediately.
+</Warning>
+
+## Working with Argo CD
+
+If you manage the operator with Argo CD, you may encounter errors about CRD annotations being too long. The recommended solution is to split the installation into two Argo CD applications.
+
+**App 1 — CRDs only** (with `Replace=true`):
+
+```yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: ray-operator-crds
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/ray-project/kuberay
+    targetRevision: v1.1.0
+    path: helm-chart/kuberay-operator/crds
+  destination:
+    server: https://kubernetes.default.svc
+  syncPolicy:
+    syncOptions:
+      - Replace=true
+```
+
+**App 2 — Operator only** (with `skipCrds=true`):
+
+```yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: ray-operator
+spec:
+  source:
+    repoURL: https://github.com/ray-project/kuberay
+    targetRevision: v1.1.0
+    path: helm-chart/kuberay-operator
+    helm:
+      skipCrds: true
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: ray-operator
+  syncPolicy:
+    syncOptions:
+      - CreateNamespace=true
+```
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Helm chart reference" icon="helm" href="/deployment/helm">
+    Explore all available Helm values for the kuberay-operator chart.
+  </Card>
+  <Card title="Operator configuration" icon="sliders" href="/deployment/configuration">
+    Configure feature gates, batch schedulers, logging, and more.
+  </Card>
+  <Card title="Security" icon="shield" href="/deployment/security">
+    Configure authentication and secure your Ray clusters.
+  </Card>
+  <Card title="Deploy a RayCluster" icon="server" href="/quickstart/raycluster">
+    Create your first Ray cluster after installing the operator.
+  </Card>
+</CardGroup>
